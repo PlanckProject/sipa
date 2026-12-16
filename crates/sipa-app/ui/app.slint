@@ -1,0 +1,2367 @@
+import { ResponseContent, UiBodyLine, UiResponseField } from "response.slint";
+export { UiBodyLine, UiResponseField }
+import { Palette, ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { PreferencesModal } from "preferences.slint";
+
+
+export struct UiPluginItem {
+    id: string,
+    name: string,
+    version: string,
+    category: string,
+    description: string,
+    accent-color: color,
+}
+
+export struct UiRequestTab {
+    title: string,
+    badge: string,
+    badge-color: color,
+    dirty: bool,
+}
+
+export struct UiWorkspaceEntry {
+    kind: int,              // 0 = Workspace, 1 = Collection, 2 = Request
+    node-id: string,
+    workspace-id: string,
+    title: string,
+    badge: string,
+    badge-color: color,
+    expanded: bool,
+    active: bool,
+    collection-index: int,
+    request-index: int,
+}
+
+export struct UiHistoryItem {
+    title: string,
+    badge: string,
+    badge-color: color,
+    status: string,
+    ok: bool,
+    meta: string,
+}
+
+component SolidButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <color> bg: #3b82f6;
+    in property <color> fg: #ffffff;
+    in property <bool> disabled: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 6px;
+    background: ta.pressed ? root.bg.darker(12%) : root.bg;
+    animate background { duration: 100ms; }
+    opacity: root.disabled ? 0.5 : (ta.has-hover ? 0.88 : 1.0);
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        enabled: !root.disabled;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 6px;
+        alignment: center;
+        cross-axis-alignment: center;
+        if root.icon.width > 0: Image {
+            width: 16px;
+            height: 16px;
+            source: root.icon;
+            colorize: root.fg;
+        }
+        if root.label != "": Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: 600;
+            color: root.fg;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component OutputTab inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <color> foreground;
+    in property <color> accent;
+    in property <bool> active;
+    callback selected();
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.selected(); }
+    background: touch.has-hover ? root.accent.transparentize(91%) : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+        Image {
+            width: 16px;
+            height: 16px;
+            source: root.icon;
+            colorize: root.active ? root.accent : root.foreground;
+        }
+        Text {
+            text: root.label;
+            color: root.foreground;
+            font-size: 12px;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+    if root.active: Rectangle {
+        height: 2px;
+        y: parent.height - self.height;
+        background: root.accent;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.selected(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    in-out property <string> window-title: "Sipa";
+    title: root.window-title;
+    icon: @image-url("icons/sipa.svg");
+    no-frame: true;
+    resize-border-width: root.maximized ? 0px : 5px;
+    default-font-size: 13px;
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 960px;
+    min-height: 640px;
+    background: root.theme-bg;
+
+    // ── Resolved Global Theme Palette ──────────────────────────────────
+    in-out property <color> theme-bg: #111318;
+    in-out property <color> theme-surface: #161920;
+    in-out property <color> theme-surface-alt: #12151b;
+    in-out property <color> theme-card: #1e232e;
+    in-out property <color> theme-border: #262c38;
+    in-out property <color> theme-text: #e6edf3;
+    in-out property <color> theme-text-muted: #8b949e;
+    in-out property <color> theme-accent: #3b82f6;
+    private property <color> on-accent: root.theme-accent.to-oklch().lightness > 0.74 ? #051209 : #ffffff;
+    in-out property <color> theme-accent-bg: #1e2b45;
+
+    // ── Active Plugin Effective Theme (Global + Per-Plugin Override) ───
+    in-out property <color> plugin-theme-surface: #161920;
+    in-out property <color> plugin-theme-surface-alt: #12151b;
+    in-out property <color> plugin-theme-card: #1e232e;
+    in-out property <color> plugin-theme-border: #262c38;
+    in-out property <color> plugin-theme-text: #e6edf3;
+    in-out property <color> plugin-theme-text-muted: #8b949e;
+    in-out property <color> plugin-theme-accent: #3b82f6;
+    in-out property <color> plugin-theme-accent-bg: #1e2b45;
+    in-out property <color> active-plugin-accent: #3b82f6;
+
+    // ── Registered Plugins ─────────────────────────────────────────────
+    in-out property <[UiPluginItem]> plugins: [];
+
+    // ── Section 1: Top Request Tabs ────────────────────────────────────
+    in-out property <[UiRequestTab]> tabs: [];
+    in-out property <int> active-tab-index: 0;
+    private property <bool> new-menu-open: false;
+    private property <int> prev-tab-count: 0;
+    changed tabs => {
+        if root.tabs.length > root.prev-tab-count {
+            tabs-flick.content-x = min(0px, tabs-flick.width - tabs-row.preferred-width);
+        } else {
+            tabs-flick.content-x = clamp(
+                tabs-flick.content-x,
+                min(0px, tabs-flick.width - tabs-row.preferred-width),
+                0px,
+            );
+        }
+        root.prev-tab-count = root.tabs.length;
+    }
+
+    // ── Section 2: Left Sidebar (Workspace + History) ──────────────────
+    in-out property <bool> sidebar-visible: true;
+    in-out property <string> workspace-name: "Default Workspace";
+    in-out property <int> active-workspace-index: 0;
+    in-out property <int> workspace-single-plugin-index: -1;
+    in-out property <string> workspace-single-plugin-label: "";
+    in-out property <[string]> workspace-names: [];
+    in-out property <[UiWorkspaceEntry]> workspace-entries: [];
+    in-out property <[UiHistoryItem]> history-items: [];
+
+    // ── New Workspace & Confirmation Modal State ───────────────────────
+    in-out property <bool> new-workspace-open: false;
+    in-out property <string> new-workspace-name: "";
+    in-out property <string> new-workspace-mode: "Multi";
+    in-out property <int> new-workspace-plugin-index: 0;
+    in-out property <bool> delete-workspace-confirm-open: false;
+    in-out property <bool> delete-request-confirm-open: false;
+    in-out property <string> delete-request-confirm-title: "";
+    in-out property <bool> import-workspace-open: false;
+    in-out property <string> import-workspace-source: "";
+    in-out property <string> import-workspace-error: "";
+    in-out property <bool> clear-history-confirm-open: false;
+
+    // ── Section 3: Main Request Editor (Bring-Your-Own-UI Plugins) ─────
+    in-out property <string> active-plugin-name: "";
+    in-out property <string> active-plugin-badge: "";
+    in-out property <string> external-editor-tab-id;
+    in-out property <component-factory> external-editor;
+    in-out property <string> external-editor-error;
+    in-out property <bool> has-interactive-editor;
+    in-out property <string> active-request-name: "";
+    in-out property <bool> stream-connected: false;
+    in-out property <bool> is-loading: false;
+
+    // ── Section 4: Output Panel ────────────────────────────────────────
+    in-out property <string> response-status: "Idle";
+    in-out property <bool> response-ok: true;
+    in-out property <string> response-meta: "";
+    in-out property <string> response-body: "Open or select a request and click Send / Connect.";
+    in-out property <string> response-format;
+    in-out property <string> response-numbers;
+    in-out property <[UiBodyLine]> response-body-lines;
+    in-out property <bool> response-has-folds: false;
+    in-out property <bool> response-has-collapsed: false;
+    in-out property <[UiResponseField]> response-fields;
+    in-out property <string> raw-fields;
+    in-out property <string> raw-body;
+    in-out property <[string]> dump-lines;
+    in-out property <[string]> compact-dump-lines;
+    in-out property <string> details-label: "Details";
+    in-out property <bool> count-response-fields;
+    in-out property <string> dump-note: "Plugin metadata and payload";
+    in-out property <string> stream-draft: "";
+
+    // ── Section 5: Embedded Console ────────────────────────────────────
+    in-out property <bool> console-visible: false;
+    private property <bool> split-output: false;
+
+    function select-output(console: bool, split: bool) {
+        root.split-output = split;
+        if root.console-visible != console {
+            root.toggle-console();
+        }
+    }
+
+    in-out property <[string]> available-shells: [];
+    in-out property <string> selected-shell: "";
+    in-out property <string> console-output: "";
+    in-out property <int> console-cursor-row: 0;
+    in-out property <int> console-cursor-col: 0;
+    in-out property <bool> console-cursor-visible: false;
+    in-out property <int> console-cols: 100;
+    in-out property <int> console-rows: 16;
+    changed console-cols => { root.resize-console(root.console-cols, root.console-rows); }
+    changed console-rows => { root.resize-console(root.console-cols, root.console-rows); }
+
+    // ── Status Bar ─────────────────────────────────────────────────────
+    in-out property <string> status-bar-left: "Ready";
+    in-out property <string> status-bar-center: "";
+    in-out property <string> status-bar-right: "";
+
+    // ── Preferences Modal ──────────────────────────────────────────────
+    in-out property <bool> preferences-open: false;
+    in-out property <string> app-version: "0.1.1";
+    in-out property <string> workspaces-path: "~/.sipa/workspaces";
+    in-out property <string> workspaces-status: "";
+    in-out property <string> pref-default-timeout-ms: "30000";
+    in-out property <bool> pref-auto-save-workspace: true;
+    in-out property <bool> pref-restore-tabs: true;
+    in-out property <bool> pref-profiling-enabled: false;
+    in-out property <string> profile-status: "";
+    callback capture-profiling(bool);
+    in-out property <bool> pref-logging-enabled: false;
+    in-out property <string> pref-log-file-path: "";
+    in-out property <string> pref-log-level: "INFO";
+    in-out property <string> pref-logging-status: "Logging is off";
+    in-out property <bool> pref-logging-status-ok: true;
+    in-out property <string> pref-theme-mode: "Dark";
+
+    function sync-widget-theme() {
+        Palette.color-scheme = root.pref-theme-mode == "Dark" || root.pref-theme-mode == "Midnight"
+            ? ColorScheme.dark : ColorScheme.light;
+    }
+    init => { root.sync-widget-theme(); }
+    changed pref-theme-mode => { root.sync-widget-theme(); }
+    in-out property <string> pref-editor-font-size: "12px";
+
+    // ── Callbacks ──────────────────────────────────────────────────────
+    callback select-tab(int);
+    callback close-tab(int);
+    callback new-tab-for-plugin(int);
+
+    callback select-workspace-by-id(string);
+    callback toggle-workspace-node(string);
+    callback toggle-collection-node(string);
+    callback create-workspace(string, string, int);
+    callback import-workspace(string);
+    callback delete-current-workspace();
+    callback open-workspace-request(string, int, int);
+    callback request-delete-collection-request(string, int, int);
+    callback confirm-delete-collection-request();
+    callback export-collection(string, int);
+    callback save-current-request();
+    callback open-history-item(int);
+    callback delete-history-item(int);
+    callback clear-all-history();
+
+    callback update-request-name(string);
+    callback execute-current();
+    callback update-external-request(string, string, string);
+    callback sync-external-editor();
+    callback disconnect-stream();
+    callback send-stream-message(string);
+    callback toggle-response-fold(int);
+    callback collapse-all-response();
+    callback expand-all-response();
+
+    callback toggle-sidebar();
+    callback toggle-console();
+    callback select-shell(string);
+    callback restart-console();
+    callback clear-console();
+    callback console-input(string, bool);
+    callback resize-console(int, int);
+
+    callback toggle-preferences();
+    callback pref-default-timeout-changed(string);
+    callback pref-auto-save-changed(bool);
+    callback pref-restore-tabs-changed(bool);
+    callback pref-workspaces-path-changed(string);
+    callback pref-profiling-enabled-changed(bool);
+    callback pref-logging-enabled-changed(bool);
+    callback pref-log-file-path-changed(string);
+    callback pref-log-level-changed(string);
+    callback pref-theme-mode-changed(string);
+    callback pref-editor-font-size-changed(string);
+
+    // Custom frameless window controls
+    callback minimize-window();
+    callback toggle-maximize-window();
+    callback close-window();
+
+    VerticalLayout {
+        // ══════════════════════════════════════════════════════════════
+        // SECTION 1: SEAMLESS TOP TAB STRIP
+        // ══════════════════════════════════════════════════════════════
+        Rectangle {
+            height: 44px;
+            background: root.theme-surface-alt;
+
+            Rectangle {
+                y: parent.height - 1px;
+                width: 100%;
+                height: 1px;
+                background: root.theme-border;
+            }
+
+            top-bar-row := HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                padding-right: 0px;
+                spacing: 0px;
+
+                property <length> base-tabs-w: max(120px, root.width - right-controls.preferred-width - 118px);
+                property <bool> tabs-overflow: tabs-row.preferred-width > self.base-tabs-w;
+                property <length> max-tabs-w: max(120px, self.base-tabs-w - (self.tabs-overflow ? 44px : 0px));
+
+                // App brand icon on the far left of the frameless title bar
+                WindowMoveArea {
+                    width: 38px;
+                    height: 43px;
+
+                    Image {
+                        width: 22px;
+                        height: 22px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("icons/sipa.svg");
+                        image-fit: contain;
+                    }
+
+                    Rectangle {
+                        x: parent.width - 1px;
+                        y: 10px;
+                        width: 1px;
+                        height: parent.height - 20px;
+                        background: root.theme-border;
+                        opacity: 0.6;
+                    }
+                }
+
+                // Scroll left chevron when tabs overflow
+                if self.tabs-overflow: Rectangle {
+                    width: 22px;
+                    height: 43px;
+                    background: tab-left-ta.has-hover ? root.theme-card : root.theme-surface-alt;
+                    tab-left-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            tabs-flick.content-x = min(0px, tabs-flick.content-x + 160px);
+                        }
+                    }
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "‹";
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: tabs-flick.content-x < 0px ? root.theme-text : root.theme-text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Horizontally scrollable, width-bounded request tab strip
+                TouchArea {
+                    width: min(tabs-row.preferred-width, top-bar-row.max-tabs-w);
+                    height: 43px;
+                    scroll-event(ev) => {
+                        if tabs-row.preferred-width > tabs-flick.width {
+                            let delta = abs(ev.delta-x) > abs(ev.delta-y) ? ev.delta-x : ev.delta-y;
+                            tabs-flick.content-x = clamp(
+                                tabs-flick.content-x + delta,
+                                tabs-flick.width - tabs-row.preferred-width,
+                                0px,
+                            );
+                            return accept;
+                        }
+                        return reject;
+                    }
+
+                    tabs-flick := Flickable {
+                        width: 100%;
+                        height: 43px;
+                        content-width: tabs-row.preferred-width;
+                        content-height: 43px;
+                        interactive: tabs-row.preferred-width > self.width;
+
+                        tabs-row := HorizontalLayout {
+                            height: 43px;
+                            spacing: 0px;
+                            alignment: start;
+
+                            for tab[idx] in root.tabs: Rectangle {
+                                height: 43px;
+                                width: 150px;
+                                background: idx == root.active-tab-index ? root.theme-surface : (tab-hover.has-hover ? root.theme-card : transparent);
+
+                                tab-hover := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-tab(idx); }
+                                }
+
+                                // Crisp 2px top accent bar on active tab
+                                if idx == root.active-tab-index: Rectangle {
+                                    y: 0px;
+                                    width: 100%;
+                                    height: 2px;
+                                    background: tab.badge-color;
+                                }
+
+                                // Subtle right separator
+                                Rectangle {
+                                    x: parent.width - 1px;
+                                    width: 1px;
+                                    height: 100%;
+                                    background: root.theme-border;
+                                    opacity: 0.5;
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 8px;
+                                    spacing: 7px;
+                                    cross-axis-alignment: center;
+
+                                    Text {
+                                        height: 22px;
+                                        text: tab.badge;
+                                        max-width: 40px;
+                                        font-size: 9px;
+                                        font-weight: 800;
+                                        color: tab.badge-color;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        height: 22px;
+                                        text: tab.title;
+                                        min-width: 0px;
+                                        horizontal-stretch: 1;
+                                        font-size: 12px;
+                                        font-weight: idx == root.active-tab-index ? 600 : 400;
+                                        color: idx == root.active-tab-index ? root.theme-text : root.theme-text-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    if tab.dirty: Text {
+                                        text: "•";
+                                        font-size: 12px;
+                                        color: root.theme-text-muted;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Rectangle {
+                                        width: 22px;
+                                        height: 22px;
+                                        border-radius: 4px;
+                                        background: close-ta.has-hover ? root.theme-card : transparent;
+                                        close-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.close-tab(idx); }
+                                        }
+                                        Image {
+                                            width: 16px;
+                                            height: 16px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            source: @image-url("icons/close.svg");
+                                            colorize: close-ta.has-hover ? root.theme-text : root.theme-text-muted;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Scroll right chevron when tabs overflow
+                if self.tabs-overflow: Rectangle {
+                    width: 22px;
+                    height: 43px;
+                    background: tab-right-ta.has-hover ? root.theme-card : root.theme-surface-alt;
+                    tab-right-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            tabs-flick.content-x = max(
+                                tabs-flick.width - tabs-row.preferred-width,
+                                tabs-flick.content-x - 160px,
+                            );
+                        }
+                    }
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "›";
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: tabs-flick.content-x > tabs-flick.width - tabs-row.preferred-width ? root.theme-text : root.theme-text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Reserve title-bar space even when the tabs overflow.
+                WindowMoveArea {
+                    horizontal-stretch: 1;
+                    min-width: 80px;
+                    height: parent.height;
+
+                    TouchArea {
+                        double-clicked => { root.toggle-maximize-window(); }
+                    }
+                }
+
+                // Right-side controls: + New | _ (Minimize) | Maximize/Restore | Close
+                right-controls := HorizontalLayout {
+                    width: self.preferred-width;
+                    spacing: 0px;
+                    alignment: end;
+                    cross-axis-alignment: center;
+
+                    // "+ New" trigger
+                    Rectangle {
+                        height: 28px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: root.new-menu-open ? root.theme-accent : root.theme-border;
+                        background: root.new-menu-open ? root.theme-card : (new-btn-ta.has-hover ? root.theme-card : root.theme-surface);
+                        animate background { duration: 120ms; }
+
+                        new-btn-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if root.workspace-single-plugin-index >= 0 {
+                                    root.new-menu-open = false;
+                                    root.new-tab-for-plugin(root.workspace-single-plugin-index);
+                                } else {
+                                    root.new-menu-open = !root.new-menu-open;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            spacing: 5px;
+                            cross-axis-alignment: center;
+                            Image {
+                                width: 15px;
+                                height: 15px;
+                                source: @image-url("icons/plus.svg");
+                                colorize: root.theme-accent;
+                            }
+                            Text {
+                                text: root.workspace-single-plugin-index >= 0 && root.workspace-single-plugin-label != ""
+                                    ? "New " + root.workspace-single-plugin-label
+                                    : "New";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: root.theme-text;
+                                vertical-alignment: center;
+                            }
+                            if root.workspace-single-plugin-index < 0: Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/chevron-down.svg");
+                                colorize: root.theme-text-muted;
+                            }
+                        }
+                    }
+
+                    Rectangle { width: 10px; }
+
+                    Rectangle {
+                        width: 1px;
+                        height: 18px;
+                        background: root.theme-border;
+                    }
+
+                    Rectangle { width: 4px; }
+
+                    // 1. Minimize (_)
+                    Rectangle {
+                        width: 42px;
+                        height: 43px;
+                        background: win-min-ta.has-hover ? root.theme-card : transparent;
+                        win-min-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.minimize-window(); }
+                        }
+                        Image {
+                            width: 15px;
+                            height: 15px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/window-minimize.svg");
+                            colorize: win-min-ta.has-hover ? root.theme-text : root.theme-text-muted;
+                        }
+                    }
+
+                    // 2. Maximize / Restore
+                    Rectangle {
+                        width: 42px;
+                        height: 43px;
+                        background: win-max-ta.has-hover ? root.theme-card : transparent;
+                        win-max-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-maximize-window(); }
+                        }
+                        Image {
+                            width: 15px;
+                            height: 15px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: root.maximized
+                                ? @image-url("icons/window-restore.svg")
+                                : @image-url("icons/window-maximize.svg");
+                            colorize: win-max-ta.has-hover ? root.theme-text : root.theme-text-muted;
+                        }
+                    }
+
+                    // 3. Close (×)
+                    Rectangle {
+                        width: 44px;
+                        height: 43px;
+                        background: win-close-ta.has-hover ? #ef4444 : transparent;
+                        win-close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close-window(); }
+                        }
+                        Image {
+                            width: 15px;
+                            height: 15px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/window-close.svg");
+                            colorize: win-close-ta.has-hover ? #ffffff : root.theme-text-muted;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ══════════════════════════════════════════════════════════════
+        // MIDDLE BODY: SEAMLESS SIDEBAR + EDGE-TO-EDGE REQUEST / OUTPUT
+        // ══════════════════════════════════════════════════════════════
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            // ──────────────────────────────────────────────────────────
+            // SECTION 2: LEFT SIDEBAR (Top: Workspace, Bottom: History)
+            // ──────────────────────────────────────────────────────────
+            if root.sidebar-visible: Rectangle {
+                width: 248px;
+                background: root.theme-surface-alt;
+
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    height: 100%;
+                    background: root.theme-border;
+                }
+
+                VerticalLayout {
+                    // ── Top Half: Workspace & Collections ──────────────
+                    VerticalLayout {
+                        vertical-stretch: 3;
+                        padding: 12px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            cross-axis-alignment: center;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                cross-axis-alignment: center;
+                                Image {
+                                    width: 16px;
+                                    height: 16px;
+                                    source: @image-url("icons/folder.svg");
+                                    colorize: root.theme-text-muted;
+                                }
+                                Text {
+                                    text: "Workspaces";
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: root.theme-text;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                cross-axis-alignment: center;
+
+                                // Import Workspace icon button
+                                Rectangle {
+                                    width: 22px;
+                                    height: 20px;
+                                    border-radius: 4px;
+                                    background: imp-ws-ta.has-hover ? root.theme-card : transparent;
+                                    imp-ws-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.import-workspace-source = "";
+                                            root.import-workspace-error = "";
+                                            root.import-workspace-open = true;
+                                        }
+                                    }
+                                    Image {
+                                        width: 15px;
+                                        height: 15px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        source: @image-url("icons/import.svg");
+                                        colorize: imp-ws-ta.has-hover ? root.theme-text : root.theme-text-muted;
+                                    }
+                                }
+
+                                // "+" Create Workspace icon button
+                                Rectangle {
+                                    width: 22px;
+                                    height: 20px;
+                                    border-radius: 4px;
+                                    background: add-ws-ta.has-hover ? root.theme-accent : transparent;
+                                    add-ws-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.new-workspace-name = "";
+                                            root.new-workspace-mode = "Multi";
+                                            root.new-workspace-plugin-index = 0;
+                                            root.new-workspace-open = true;
+                                        }
+                                    }
+                                    Image {
+                                        width: 16px;
+                                        height: 16px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        source: @image-url("icons/plus.svg");
+                                        colorize: add-ws-ta.has-hover ? root.on-accent : root.theme-text-muted;
+                                    }
+                                }
+
+                                // Delete workspace icon button (opens confirmation dialog)
+                                Rectangle {
+                                    width: 22px;
+                                    height: 20px;
+                                    border-radius: 4px;
+                                    background: del-ws-ta.has-hover ? #ef4444 : transparent;
+                                    del-ws-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.delete-workspace-confirm-open = true; }
+                                    }
+                                    Image {
+                                        width: 16px;
+                                        height: 16px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        source: @image-url("icons/trash.svg");
+                                        colorize: del-ws-ta.has-hover ? #ffffff : root.theme-text-muted;
+                                    }
+                                }
+                            }
+                        }
+
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                spacing: 2px;
+                                alignment: start;
+
+                                for entry[eidx] in root.workspace-entries: Rectangle {
+                                    height: 32px;
+                                    border-radius: 5px;
+                                    background: entry.active
+                                        ? root.theme-accent-bg
+                                        : (ws-ta.has-hover || del-req-ta.has-hover ? root.theme-card : transparent);
+
+                                    ws-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if entry.kind == 0 {
+                                                root.select-workspace-by-id(entry.node-id);
+                                            } else if entry.kind == 1 {
+                                                root.toggle-collection-node(entry.node-id);
+                                            } else {
+                                                root.open-workspace-request(entry.workspace-id, entry.collection-index, entry.request-index);
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: entry.kind == 0 ? 4px : (entry.kind == 1 ? 18px : 24px);
+                                        padding-right: 4px;
+                                        spacing: 5px;
+                                        cross-axis-alignment: center;
+
+                                        // Expand/collapse chevron for Workspaces & Collections
+                                        if entry.kind == 0 || entry.kind == 1: Rectangle {
+                                            width: 18px;
+                                            height: 18px;
+                                            cross-axis-self-alignment: center;
+                                            border-radius: 4px;
+                                            background: chev-ta.has-hover ? root.theme-card : transparent;
+                                            chev-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if entry.kind == 0 {
+                                                        root.toggle-workspace-node(entry.node-id);
+                                                    } else {
+                                                        root.toggle-collection-node(entry.node-id);
+                                                    }
+                                                }
+                                            }
+                                            Image {
+                                                width: 13px;
+                                                height: 13px;
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                source: entry.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                                                colorize: entry.kind == 0 && entry.active ? root.theme-accent : root.theme-text-muted;
+                                            }
+                                        }
+
+                                        if entry.kind == 0 || entry.kind == 1: Image {
+                                            width: 15px;
+                                            height: 15px;
+                                            cross-axis-self-alignment: center;
+                                            source: @image-url("icons/folder.svg");
+                                            colorize: entry.kind == 0 && entry.active ? root.theme-accent : root.theme-text-muted;
+                                        }
+
+                                        if entry.kind == 0: Text {
+                                            horizontal-stretch: 1;
+                                            text: entry.title;
+                                            font-size: 12px;
+                                            font-weight: entry.active || entry.kind == 0 ? 600 : 500;
+                                            color: entry.active ? root.theme-text : root.theme-text-muted;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        if entry.kind == 0 && entry.badge != "": Text {
+                                            text: entry.badge;
+                                            font-size: 9px;
+                                            font-weight: 800;
+                                            color: entry.badge-color;
+                                            vertical-alignment: center;
+                                        }
+
+                                        if entry.kind == 1: Text {
+                                            horizontal-stretch: 1;
+                                            text: entry.title;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: root.theme-text-muted;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        if entry.kind == 1: Rectangle {
+                                            width: 44px;
+                                            height: 18px;
+                                            cross-axis-self-alignment: center;
+                                            border-radius: 4px;
+                                            background: exp-ta.has-hover ? root.theme-accent : root.theme-card;
+                                            exp-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.export-collection(entry.workspace-id, entry.collection-index); }
+                                            }
+                                            Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: "Export";
+                                                font-size: 9px;
+                                                font-weight: 600;
+                                                color: exp-ta.has-hover ? root.on-accent : root.theme-text-muted;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        if entry.kind == 2: Text {
+                                            text: entry.badge;
+                                            font-size: 9px;
+                                            font-weight: 800;
+                                            color: entry.badge-color;
+                                            width: 32px;
+                                            vertical-alignment: center;
+                                        }
+
+                                        if entry.kind == 2: Text {
+                                            horizontal-stretch: 1;
+                                            text: entry.title;
+                                            font-size: 12px;
+                                            color: root.theme-text;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        Rectangle {
+                                            visible: entry.kind == 2;
+                                            width: entry.kind == 2 ? 20px : 0px;
+                                            height: 20px;
+                                            cross-axis-self-alignment: center;
+                                            border-radius: 4px;
+                                            background: del-req-ta.has-hover ? #ef4444 : transparent;
+                                            del-req-ta := TouchArea {
+                                                enabled: entry.kind == 2;
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.request-delete-collection-request(
+                                                        entry.workspace-id,
+                                                        entry.collection-index,
+                                                        entry.request-index,
+                                                    );
+                                                }
+                                            }
+                                            if entry.kind == 2: Image {
+                                                width: 13px;
+                                                height: 13px;
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                source: @image-url("icons/trash.svg");
+                                                colorize: del-req-ta.has-hover ? #ffffff : root.theme-text-muted;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Hairline divider between Workspace & History
+                    Rectangle {
+                        height: 1px;
+                        background: root.theme-border;
+                    }
+
+                    // ── Bottom Half: Request History ───────────────────
+                    VerticalLayout {
+                        vertical-stretch: 2;
+                        padding: 12px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            cross-axis-alignment: center;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                cross-axis-alignment: center;
+                                Image {
+                                    width: 16px;
+                                    height: 16px;
+                                    source: @image-url("icons/history.svg");
+                                    colorize: root.theme-text-muted;
+                                }
+                                Text {
+                                    text: "History";
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: root.theme-text;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: "\{root.history-items.length}";
+                                    color: root.theme-text-muted;
+                                    vertical-alignment: center;
+                                }
+                                if root.history-items.length > 0: Rectangle {
+                                    width: 22px;
+                                    height: 20px;
+                                    border-radius: 4px;
+                                    background: clear-hist-ta.has-hover ? #ef4444 : transparent;
+                                    clear-hist-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.clear-history-confirm-open = true; }
+                                    }
+                                    Image {
+                                        width: 14px;
+                                        height: 14px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        source: @image-url("icons/trash.svg");
+                                        colorize: clear-hist-ta.has-hover ? #ffffff : root.theme-text-muted;
+                                    }
+                                }
+                            }
+                        }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                alignment: start;
+                                spacing: 4px;
+                                if root.history-items.length == 0: Text {
+                                    text: "Your requests will appear here.";
+                                    color: root.theme-text-muted;
+                                    font-size: 12px;
+                                }
+                                for item[idx] in root.history-items: Rectangle {
+                                    height: 54px;
+                                    border-radius: 6px;
+                                    background: hist-ta.has-hover || del-hist-ta.has-hover ? root.theme-card : transparent;
+                                    hist-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open-history-item(idx); }
+                                    }
+                                    HorizontalLayout {
+                                        padding: 6px;
+                                        spacing: 6px;
+                                        cross-axis-alignment: center;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 4px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                cross-axis-alignment: center;
+                                                HorizontalLayout {
+                                                    horizontal-stretch: 1;
+                                                    spacing: 6px;
+                                                    cross-axis-alignment: center;
+                                                    Text {
+                                                        text: item.badge;
+                                                        color: item.badge-color;
+                                                        font-size: 11px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    Text {
+                                                        text: item.title;
+                                                        font-size: 12px;
+                                                        color: root.theme-text;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                                Text {
+                                                    text: item.status;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    color: item.ok ? #22c55e : #ef4444;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: item.meta;
+                                                font-size: 11px;
+                                                color: root.theme-text-muted;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            width: 22px;
+                                            height: 22px;
+                                            cross-axis-self-alignment: center;
+                                            border-radius: 4px;
+                                            background: del-hist-ta.has-hover ? #ef4444 : transparent;
+                                            del-hist-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.delete-history-item(idx); }
+                                            }
+                                            Image {
+                                                width: 14px;
+                                                height: 14px;
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                source: @image-url("icons/trash.svg");
+                                                colorize: del-hist-ta.has-hover ? #ffffff : root.theme-text-muted;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ──────────────────────────────────────────────────────────
+            // MAIN COLUMN: EDGE-TO-EDGE REQUEST (TOP) + OUTPUT (BOTTOM)
+            // ──────────────────────────────────────────────────────────
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 0px;
+
+                // ══════════════════════════════════════════════════════
+                // SECTION 3: MAIN REQUEST SECTION (Plugin-Owned UI)
+                // ══════════════════════════════════════════════════════
+                if root.tabs.length == 0: Rectangle {
+                    vertical-stretch: 3;
+                    background: root.plugin-theme-surface;
+                    Text {
+                        text: root.plugins.length == 0 ? "Install a plugin to create requests." : "Open a request or create a new tab.";
+                        color: root.plugin-theme-text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.tabs.length > 0 && root.has-interactive-editor: Rectangle {
+                    vertical-stretch: 3;
+                    clip: true;
+                    background: root.plugin-theme-surface;
+                    ComponentContainer {
+                        width: parent.width;
+                        height: parent.height;
+                        component-factory: root.external-editor;
+                    }
+                    if root.external-editor-error != "": Rectangle {
+                        width: parent.width;
+                        height: alert.preferred-height + 16px;
+                        background: root.plugin-theme-card;
+                        alert := Text {
+                            x: 8px;
+                            y: 8px;
+                            width: parent.width - 16px;
+                            text: root.external-editor-error;
+                            color: root.plugin-theme-text;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if root.tabs.length > 0 && !root.has-interactive-editor: Rectangle {
+                    vertical-stretch: 3;
+                    background: root.plugin-theme-surface;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text: root.active-request-name;
+                                edited(name) => { root.update-request-name(name); }
+                            }
+                            SolidButton {
+                                label: "Save";
+                                disabled: root.external-editor-error != "";
+                                bg: root.plugin-theme-card;
+                                fg: root.plugin-theme-text;
+                                clicked => { root.save-current-request(); }
+                            }
+                            if root.stream-connected: SolidButton {
+                                label: "Disconnect";
+                                bg: #ef4444;
+                                clicked => { root.disconnect-stream(); }
+                            }
+                            SolidButton {
+                                label: root.is-loading ? "Running…" : (root.stream-connected ? "Reconnect" : "Send");
+                                disabled: root.is-loading || root.external-editor-error != "";
+                                bg: root.plugin-theme-accent;
+                                fg: root.plugin-theme-accent.to-oklch().lightness > 0.74 ? #051209 : #ffffff;
+                                clicked => { root.execute-current(); }
+                            }
+                        }
+                        if root.external-editor-error != "": Text {
+                            text: root.external-editor-error;
+                            font-size: 12px;
+                            color: root.plugin-theme-text-muted;
+                            wrap: word-wrap;
+                        }
+                        ComponentContainer {
+                            vertical-stretch: 1;
+                            component-factory: root.external-editor;
+                        }
+                    }
+                }
+
+                // Hairline separator between Request and Output
+                Rectangle {
+                    height: 1px;
+                    background: root.theme-border;
+                }
+
+                // ══════════════════════════════════════════════════════
+                // Shared output dock for responses and the workspace shell
+                // ══════════════════════════════════════════════════════
+                Rectangle {
+                    vertical-stretch: 2;
+                    min-height: 186px;
+                    background: root.theme-surface;
+
+                    VerticalLayout {
+                        Rectangle {
+                            height: 42px;
+                            background: root.theme-surface-alt;
+                            Rectangle { y: 0px; height: 1px; background: root.theme-border; }
+                            Rectangle {
+                                y: parent.height - 1px;
+                                height: 1px;
+                                background: root.theme-border;
+                            }
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 12px;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    alignment: start;
+                                    OutputTab {
+                                        label: "Response";
+                                        icon: @image-url("icons/code.svg");
+                                        active: !root.console-visible;
+                                        foreground: self.active ? root.theme-text : root.theme-text-muted;
+                                        accent: root.active-plugin-accent;
+                                        selected => { root.select-output(false, false); }
+                                    }
+                                    OutputTab {
+                                        label: "Console";
+                                        icon: @image-url("icons/terminal.svg");
+                                        active: root.console-visible && !root.split-output;
+                                        foreground: self.active ? root.theme-text : root.theme-text-muted;
+                                        accent: root.theme-accent;
+                                        selected => { root.select-output(true, false); }
+                                    }
+                                    OutputTab {
+                                        label: "Split";
+                                        icon: @image-url("icons/split.svg");
+                                        active: root.console-visible && root.split-output;
+                                        foreground: self.active ? root.theme-text : root.theme-text-muted;
+                                        accent: root.theme-accent;
+                                        selected => { root.select-output(true, true); }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                if !root.console-visible: HorizontalLayout {
+                                    spacing: 10px;
+                                    cross-axis-alignment: center;
+                                    Text {
+                                        text: root.response-meta;
+                                        overflow: elide;
+                                        font-size: 12px;
+                                        color: root.theme-text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        height: 20px;
+                                        border-radius: 10px;
+                                        background: root.response-ok ? #16a34a26 : #dc262626;
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            cross-axis-alignment: center;
+                                            Text {
+                                                text: root.response-status;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: root.response-ok ? #22c55e : #ef4444;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                                if root.console-visible: HorizontalLayout {
+                                    alignment: end;
+                                    cross-axis-alignment: center;
+                                    spacing: 6px;
+                                    ComboBox {
+                                        width: 158px;
+                                        height: 28px;
+                                        model: root.available-shells;
+                                        current-value: root.selected-shell;
+                                        selected(val) => { root.select-shell(val); }
+                                    }
+                                    SolidButton {
+                                        label: "Restart";
+                                        icon: @image-url("icons/restart.svg");
+                                        height: 28px;
+                                        bg: root.theme-card;
+                                        fg: root.theme-text;
+                                        disabled: root.available-shells.length == 0;
+                                        clicked => { root.restart-console(); }
+                                    }
+                                    SolidButton {
+                                        label: "Clear";
+                                        icon: @image-url("icons/clear.svg");
+                                        height: 28px;
+                                        bg: root.theme-card;
+                                        fg: root.theme-text;
+                                        clicked => { root.clear-console(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            vertical-stretch: 1;
+                            if !root.console-visible || root.split-output: VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                padding: 12px;
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 8px;
+
+                                if root.console-visible: Text {
+                                    text: root.response-status + "   " + root.response-meta;
+                                    font-size: 12px;
+                                    color: root.theme-text;
+                                    overflow: elide;
+                                }
+                                ResponseContent {
+                                    vertical-stretch: 1;
+                                    pane-width: (root.width - (root.sidebar-visible ? 248px : 0px)) / (root.console-visible ? 2 : 1) - 32px;
+                                    body: root.response-body;
+                                    format: root.is-loading ? "" : root.response-format;
+                                    numbers: root.response-numbers;
+                                    body-lines: root.response-body-lines;
+                                    has-folds: root.response-has-folds;
+                                    has-collapsed: root.response-has-collapsed;
+                                    fields: root.response-fields;
+                                    raw-body: root.raw-body;
+                                    raw-fields: root.raw-fields;
+                                    dump: root.dump-lines;
+                                    compact-dump: root.compact-dump-lines;
+                                    divider: root.theme-border;
+                                    dump-note: root.dump-note;
+                                    details-label: root.count-response-fields
+                                        ? root.details-label + " (" + root.response-fields.length + ")" : root.details-label;
+                                    request-index: root.active-tab-index;
+                                    foreground: root.theme-text;
+                                    muted: root.theme-text-muted;
+                                    track: root.theme-surface-alt;
+                                    selected-bg: root.theme-card;
+                                    accent: root.active-plugin-accent;
+                                    toggle-body-fold(line) => { root.toggle-response-fold(line); }
+                                    collapse-all-body => { root.collapse-all-response(); }
+                                    expand-all-body => { root.expand-all-response(); }
+                                }
+
+                                if root.stream-connected: HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        height: 32px;
+                                        text <=> root.stream-draft;
+                                        placeholder-text: "Send message (text or JSON) on active stream...";
+                                        accepted(val) => {
+                                            root.send-stream-message(val);
+                                            root.stream-draft = "";
+                                        }
+                                    }
+                                    SolidButton {
+                                        label: "Send";
+                                        height: 32px;
+                                        bg: root.theme-accent;
+                                        fg: root.on-accent;
+                                        clicked => {
+                                            root.send-stream-message(root.stream-draft);
+                                            root.stream-draft = "";
+                                        }
+                                    }
+                                }
+                            }
+                            if root.console-visible && root.split-output: Rectangle {
+                                width: 1px;
+                                background: root.theme-border;
+                            }
+                            if root.console-visible: VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                padding: 12px;
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 8px;
+
+                                terminal-box := Rectangle {
+                                    vertical-stretch: 1;
+                                    background: root.theme-surface-alt;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: terminal-scope.has-focus || terminal-input.has-focus ? root.theme-accent : root.theme-border;
+                                    clip: true;
+
+                                    // Measure exact Consolas 13px cell metrics on the current DPI/OS.
+                                    measure-one := Text {
+                                        visible: false;
+                                        font-family: "Consolas";
+                                        font-size: 13px;
+                                        text: "M";
+                                    }
+                                    measure-two := Text {
+                                        visible: false;
+                                        font-family: "Consolas";
+                                        font-size: 13px;
+                                        text: "M\nM";
+                                    }
+                                    measure-ten := Text {
+                                        visible: false;
+                                        font-family: "Consolas";
+                                        font-size: 13px;
+                                        text: "MMMMMMMMMM";
+                                    }
+
+                                    property <length> cell-w: max(measure-ten.preferred-width / 10, 6px);
+                                    property <length> line-h: max(measure-two.preferred-height - measure-one.preferred-height, 14px);
+                                    property <length> pad-x: 10px;
+                                    property <length> pad-y: 8px;
+
+                                    terminal-scope := FocusScope {
+                                        width: 100%;
+                                        height: 100%;
+                                        init => { terminal-input.focus(); }
+
+                                        capture-key-pressed(event) => {
+                                            if event.modifiers.control && event.text.to-lowercase() == "v" {
+                                                root.console-input("", true);
+                                                return accept;
+                                            }
+                                            if event.modifiers.control && event.modifiers.shift && event.text.to-lowercase() == "c" {
+                                                terminal-input.copy();
+                                                return accept;
+                                            }
+                                            if event.modifiers.control {
+                                                if event.text.to-lowercase() == "c" { root.console-input("\u{03}", false); }
+                                                else if event.text.to-lowercase() == "d" { root.console-input("\u{04}", false); }
+                                                else if event.text.to-lowercase() == "l" { root.console-input("\u{0c}", false); }
+                                                else { return reject; }
+                                                return accept;
+                                            }
+                                            if event.text == Key.Return { root.console-input("\u{0d}", false); }
+                                            else if event.text == Key.Backspace { root.console-input("\u{7f}", false); }
+                                            else if event.text == Key.Delete { root.console-input("\u{1b}[3~", false); }
+                                            else if event.text == Key.UpArrow { root.console-input("\u{1b}[A", false); }
+                                            else if event.text == Key.DownArrow { root.console-input("\u{1b}[B", false); }
+                                            else if event.text == Key.RightArrow { root.console-input("\u{1b}[C", false); }
+                                            else if event.text == Key.LeftArrow { root.console-input("\u{1b}[D", false); }
+                                            else if event.text == Key.Home { root.console-input("\u{1b}[H", false); }
+                                            else if event.text == Key.End { root.console-input("\u{1b}[F", false); }
+                                            else if event.text == Key.Tab { root.console-input("\u{09}", false); }
+                                            else if event.text == Key.Escape { root.console-input("\u{1b}", false); }
+                                            else if event.text != "" { root.console-input(event.text, false); }
+                                            else { return reject; }
+                                            return accept;
+                                        }
+
+                                        terminal-scroll := ScrollView {
+                                            width: 100%;
+                                            height: 100%;
+                                            content-width: max(self.visible-width, terminal-input.preferred-width + terminal-box.pad-x * 2 + terminal-box.cell-w * 2);
+                                            content-height: max(self.visible-height, terminal-input.preferred-height + terminal-box.pad-y * 2);
+
+                                            changed visible-width => {
+                                                root.console-cols = max(20, floor((self.visible-width - terminal-box.pad-x * 2) / terminal-box.cell-w));
+                                            }
+                                            changed visible-height => {
+                                                root.console-rows = max(3, floor((self.visible-height - terminal-box.pad-y * 2) / terminal-box.line-h));
+                                            }
+                                            changed content-height => {
+                                                self.content-y = min(0px, self.visible-height - self.content-height);
+                                            }
+
+                                            if root.console-output == "": Text {
+                                                x: terminal-box.pad-x;
+                                                y: terminal-box.pad-y;
+                                                text: root.available-shells.length == 0 ? "No shell available" : "Starting shell…";
+                                                font-family: "Consolas";
+                                                font-size: 13px;
+                                                color: root.theme-text-muted;
+                                            }
+
+                                            // Pixel-accurate cursor overlay in the exact same coordinate space as terminal-input.
+                                            if root.console-cursor-visible && root.console-output != "": Rectangle {
+                                                x: terminal-box.pad-x + root.console-cursor-col * terminal-box.cell-w;
+                                                y: terminal-box.pad-y + root.console-cursor-row * terminal-box.line-h;
+                                                width: 2px;
+                                                height: measure-one.preferred-height;
+                                                border-radius: 1px;
+                                                background: root.theme-accent;
+                                            }
+
+                                            terminal-input := TextInput {
+                                                x: terminal-box.pad-x;
+                                                y: terminal-box.pad-y;
+                                                width: max(terminal-scroll.visible-width - terminal-box.pad-x * 2, self.preferred-width);
+                                                height: max(terminal-scroll.visible-height - terminal-box.pad-y * 2, self.preferred-height);
+                                                read-only: true;
+                                                single-line: false;
+                                                wrap: no-wrap;
+                                                text: root.console-output;
+                                                font-family: "Consolas";
+                                                font-size: 13px;
+                                                color: root.theme-text;
+                                                selection-background-color: root.theme-accent.transparentize(60%);
+                                                selection-foreground-color: root.theme-text;
+                                                text-cursor-width: 0px;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ══════════════════════════════════════════════════════════════
+        // THIN BOTTOM STATUS BAR (24px)
+        // ══════════════════════════════════════════════════════════════
+        Rectangle {
+            height: 24px;
+            background: root.theme-surface-alt;
+
+            Rectangle {
+                y: 0px;
+                width: 100%;
+                height: 1px;
+                background: root.theme-border;
+            }
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 10px;
+                alignment: space-between;
+                cross-axis-alignment: center;
+
+                // Left controls: Sidebar Icon + Console Toggle + Status
+                HorizontalLayout {
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+
+                    Rectangle {
+                        width: 24px;
+                        height: 18px;
+                        border-radius: 4px;
+                        background: root.sidebar-visible ? root.theme-accent : (sb-ta.has-hover ? root.theme-card : transparent);
+                        sb-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-sidebar(); }
+                        }
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/sidebar.svg");
+                            colorize: root.sidebar-visible ? root.on-accent : root.theme-text-muted;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 4px;
+                        background: root.console-visible ? root.theme-accent : (con-ta.has-hover ? root.theme-card : transparent);
+                        con-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-console(); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            spacing: 4px;
+                            cross-axis-alignment: center;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/terminal.svg");
+                                colorize: root.console-visible ? root.on-accent : root.theme-text-muted;
+                            }
+                            Text {
+                                text: "Console";
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: root.console-visible ? root.on-accent : root.theme-text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.status-bar-left;
+                        font-size: 12px;
+                        color: root.theme-text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: root.status-bar-center;
+                    font-size: 12px;
+                    color: root.theme-text-muted;
+                    vertical-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: root.status-bar-right;
+                        font-size: 12px;
+                        color: root.theme-text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 18px;
+                        border-radius: 4px;
+                        background: root.preferences-open ? root.theme-accent : (gear-ta.has-hover ? root.theme-card : transparent);
+                        gear-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-preferences(); }
+                        }
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/settings.svg");
+                            colorize: root.preferences-open ? root.on-accent : root.theme-text-muted;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // PREFERENCES POP-UP MODAL (General | Theme | About)
+    // ══════════════════════════════════════════════════════════════════
+    if root.preferences-open: PreferencesModal {
+        width: 100%;
+        height: 100%;
+        default-timeout-ms: root.pref-default-timeout-ms;
+        auto-save-workspace: root.pref-auto-save-workspace;
+        restore-tabs-on-startup: root.pref-restore-tabs;
+        workspaces-path: root.workspaces-path;
+        workspaces-status: root.workspaces-status;
+        profiling-enabled: root.pref-profiling-enabled;
+        profile-status: root.profile-status;
+        logging-enabled: root.pref-logging-enabled;
+        log-file-path: root.pref-log-file-path;
+        log-level: root.pref-log-level;
+        logging-status: root.pref-logging-status;
+        logging-status-ok: root.pref-logging-status-ok;
+        theme-mode: root.pref-theme-mode;
+        editor-font-size: root.pref-editor-font-size;
+        theme-surface: root.theme-surface;
+        theme-surface-alt: root.theme-surface-alt;
+        theme-border: root.theme-border;
+        theme-text: root.theme-text;
+        theme-text-muted: root.theme-text-muted;
+        theme-accent: root.theme-accent;
+        theme-accent-bg: root.theme-accent-bg;
+        app-version: root.app-version;
+        plugin-count: root.plugins.length;
+
+        close-requested => { root.preferences-open = false; }
+        default-timeout-changed(v) => { root.pref-default-timeout-changed(v); }
+        auto-save-changed(v) => { root.pref-auto-save-changed(v); }
+        restore-tabs-changed(v) => { root.pref-restore-tabs-changed(v); }
+        workspaces-path-changed(v) => { root.pref-workspaces-path-changed(v); }
+        profiling-enabled-changed(v) => {
+            root.pref-profiling-enabled-changed(v);
+            root.capture-profiling(v);
+        }
+        logging-enabled-changed(v) => { root.pref-logging-enabled-changed(v); }
+        log-file-path-changed(v) => { root.pref-log-file-path-changed(v); }
+        log-level-changed(v) => { root.pref-log-level-changed(v); }
+        theme-mode-changed(v) => { root.pref-theme-mode-changed(v); }
+        editor-font-size-changed(v) => { root.pref-editor-font-size-changed(v); }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // NEW WORKSPACE POP-UP MODAL (Single vs Multi)
+    // ══════════════════════════════════════════════════════════════════
+    if root.new-workspace-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.new-workspace-open = false; }
+        }
+
+        Rectangle {
+            width: 440px;
+            height: root.new-workspace-mode == "Single" ? 290px : 225px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: root.theme-surface;
+            border-radius: 12px;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "New Workspace";
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: root.theme-text;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 6px;
+                        background: nw-x.has-hover ? root.theme-card : transparent;
+                        nw-x := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.new-workspace-open = false; }
+                        }
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/close.svg");
+                            colorize: root.theme-text-muted;
+                        }
+                    }
+                }
+
+                LineEdit {
+                    text <=> root.new-workspace-name;
+                    placeholder-text: "Workspace name (e.g. Payments API)";
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "COLLECTION MODE";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: root.theme-text-muted;
+                        letter-spacing: 0.8px;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 32px;
+                            border-radius: 6px;
+                            background: root.new-workspace-mode == "Multi" ? root.theme-accent : root.theme-card;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.new-workspace-mode = "Multi"; }
+                            }
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: "Multi (All Plugins)";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: root.new-workspace-mode == "Multi" ? root.on-accent : root.theme-text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 32px;
+                            border-radius: 6px;
+                            background: root.new-workspace-mode == "Single" ? root.theme-accent : root.theme-card;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.new-workspace-mode = "Single"; }
+                            }
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: "Single Plugin";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: root.new-workspace-mode == "Single" ? root.on-accent : root.theme-text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                if root.new-workspace-mode == "Single": VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "SELECT PLUGIN";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: root.theme-text-muted;
+                        letter-spacing: 0.8px;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for plugin[pidx] in root.plugins: Rectangle {
+                            height: 28px;
+                            border-radius: 6px;
+                            background: pidx == root.new-workspace-plugin-index ? plugin.accent-color : root.theme-card;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.new-workspace-plugin-index = pidx; }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 12px;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: plugin.category;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: pidx == root.new-workspace-plugin-index ? #ffffff : plugin.accent-color;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    SolidButton {
+                        label: "Cancel";
+                        height: 30px;
+                        bg: root.theme-card;
+                        fg: root.theme-text;
+                        clicked => { root.new-workspace-open = false; }
+                    }
+                    SolidButton {
+                        label: "Create";
+                        height: 30px;
+                        bg: root.theme-accent;
+                        fg: root.on-accent;
+                        clicked => {
+                            root.create-workspace(
+                                root.new-workspace-name,
+                                root.new-workspace-mode,
+                                root.new-workspace-plugin-index,
+                            );
+                            root.new-workspace-open = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // DELETE MODIFIED REQUEST CONFIRMATION DIALOG
+    // ══════════════════════════════════════════════════════════════════
+    if root.delete-request-confirm-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.delete-request-confirm-open = false; }
+        }
+
+        Rectangle {
+            width: 390px;
+            height: 168px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: root.theme-surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: root.theme-border;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+
+                Text {
+                    text: "Delete Modified Request?";
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: root.theme-text;
+                }
+
+                Text {
+                    text: "\"" + root.delete-request-confirm-title + "\" has unsaved modifications. Delete it from the collection and discard changes?";
+                    font-size: 12px;
+                    color: root.theme-text-muted;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    SolidButton {
+                        label: "Cancel";
+                        height: 30px;
+                        bg: root.theme-card;
+                        fg: root.theme-text;
+                        clicked => { root.delete-request-confirm-open = false; }
+                    }
+                    SolidButton {
+                        label: "Delete";
+                        height: 30px;
+                        bg: #ef4444;
+                        fg: #ffffff;
+                        clicked => {
+                            root.delete-request-confirm-open = false;
+                            root.confirm-delete-collection-request();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // DELETE WORKSPACE CONFIRMATION DIALOG
+    // ══════════════════════════════════════════════════════════════════
+    if root.delete-workspace-confirm-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.delete-workspace-confirm-open = false; }
+        }
+
+        Rectangle {
+            width: 390px;
+            height: 168px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: root.theme-surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: root.theme-border;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+
+                Text {
+                    text: "Delete Workspace?";
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: root.theme-text;
+                }
+
+                Text {
+                    text: "This will permanently delete \"" + root.workspace-name + "\" along with its collections, saved requests, and history.";
+                    font-size: 12px;
+                    color: root.theme-text-muted;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    SolidButton {
+                        label: "Cancel";
+                        height: 30px;
+                        bg: root.theme-card;
+                        fg: root.theme-text;
+                        clicked => { root.delete-workspace-confirm-open = false; }
+                    }
+                    SolidButton {
+                        label: "Delete Workspace";
+                        height: 30px;
+                        bg: #ef4444;
+                        fg: #ffffff;
+                        clicked => {
+                            root.delete-workspace-confirm-open = false;
+                            root.delete-current-workspace();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // IMPORT WORKSPACE MODAL
+    // ══════════════════════════════════════════════════════════════════
+    if root.import-workspace-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.import-workspace-open = false; }
+        }
+
+        Rectangle {
+            width: 480px;
+            height: 290px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: root.theme-surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: root.theme-border;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "Import Workspace";
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: root.theme-text;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 6px;
+                        background: imp-x.has-hover ? root.theme-card : transparent;
+                        imp-x := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.import-workspace-open = false; }
+                        }
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/close.svg");
+                            colorize: root.theme-text-muted;
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Enter a path to a workspace/collection .json file, or paste raw JSON below.";
+                    font-size: 12px;
+                    color: root.theme-text-muted;
+                    wrap: word-wrap;
+                }
+
+                TextEdit {
+                    vertical-stretch: 1;
+                    text <=> root.import-workspace-source;
+                    font-family: "Consolas";
+                    font-size: 12px;
+                }
+
+                if root.import-workspace-error != "": Text {
+                    text: root.import-workspace-error;
+                    font-size: 11px;
+                    color: #ef4444;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    SolidButton {
+                        label: "Cancel";
+                        height: 30px;
+                        bg: root.theme-card;
+                        fg: root.theme-text;
+                        clicked => { root.import-workspace-open = false; }
+                    }
+                    SolidButton {
+                        label: "Import";
+                        height: 30px;
+                        bg: root.theme-accent;
+                        fg: root.on-accent;
+                        clicked => { root.import-workspace(root.import-workspace-source); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // CLEAR ALL HISTORY CONFIRMATION DIALOG
+    // ══════════════════════════════════════════════════════════════════
+    if root.clear-history-confirm-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clear-history-confirm-open = false; }
+        }
+
+        Rectangle {
+            width: 380px;
+            height: 164px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: root.theme-surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: root.theme-border;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+
+                Text {
+                    text: "Clear All History?";
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: root.theme-text;
+                }
+
+                Text {
+                    text: "This will permanently delete all \{root.history-items.length} history entries in \"" + root.workspace-name + "\".";
+                    font-size: 12px;
+                    color: root.theme-text-muted;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    SolidButton {
+                        label: "Cancel";
+                        height: 30px;
+                        bg: root.theme-card;
+                        fg: root.theme-text;
+                        clicked => { root.clear-history-confirm-open = false; }
+                    }
+                    SolidButton {
+                        label: "Delete All";
+                        height: 30px;
+                        bg: #ef4444;
+                        fg: #ffffff;
+                        clicked => {
+                            root.clear-history-confirm-open = false;
+                            root.clear-all-history();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // "+ NEW" DROPDOWN MENU OVERLAY
+    // ══════════════════════════════════════════════════════════════════
+    if root.new-menu-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        TouchArea {
+            clicked => { root.new-menu-open = false; }
+        }
+
+        Rectangle {
+            x: parent.width - self.width - 143px;
+            y: 42px;
+            width: 224px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: root.theme-border;
+            background: root.theme-surface;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #00000055;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 5px;
+                spacing: 2px;
+
+                for plugin[pidx] in root.plugins: Rectangle {
+                    height: 32px;
+                    border-radius: 5px;
+                    background: item-ta.has-hover ? root.theme-card : transparent;
+
+                    item-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.new-tab-for-plugin(pidx);
+                            root.new-menu-open = false;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Rectangle {
+                            width: 38px;
+                            height: 20px;
+                            border-radius: 4px;
+                            background: plugin.accent-color.transparentize(85%);
+                            border-width: 1px;
+                            border-color: plugin.accent-color.transparentize(50%);
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: plugin.category;
+                                font-size: 9px;
+                                font-weight: 800;
+                                color: plugin.accent-color;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: plugin.name;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: root.theme-text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: root.theme-border;
+                }
+
+                // Placeholder entry for future downloadable plugins link
+                Rectangle {
+                    height: 32px;
+                    border-radius: 5px;
+                    background: more-item-ta.has-hover ? root.theme-card : transparent;
+
+                    more-item-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.new-menu-open = false; }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Image {
+                            width: 14px;
+                            height: 14px;
+                            source: @image-url("icons/plus.svg");
+                            colorize: root.theme-text-muted;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Get More Plugins";
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: root.theme-text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !root.maximized: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-width: 1px;
+        border-color: root.theme-border;
+        background: transparent;
+    }
+}

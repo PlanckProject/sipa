@@ -1,0 +1,559 @@
+import { ThemedCheckBox } from "@sipa-ui/controls.slint";
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+
+component ModalButton inherits Rectangle {
+    in property <string> label;
+    in property <color> bg: #3b82f6;
+    in property <color> fg: #ffffff;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 6px;
+    background: root.bg;
+    animate background { duration: 100ms; }
+    opacity: ta.has-hover ? 0.88 : 1.0;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        alignment: center;
+        cross-axis-alignment: center;
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: 600;
+            color: root.fg;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component PreferencesModal inherits Rectangle {
+    background: #00000088;
+
+    // Active tab: 0 = General, 1 = Theme, 2 = About
+    in-out property <int> active-tab: 0;
+
+    // ── General Settings ───────────────────────────────────────────────
+    in-out property <string> default-timeout-ms: "30000";
+    in-out property <bool> auto-save-workspace: true;
+    in-out property <bool> restore-tabs-on-startup: true;
+    in-out property <string> workspaces-path: "~/.sipa/workspaces";
+    in-out property <string> workspaces-status: "";
+    in-out property <bool> profiling-enabled: false;
+    in property <string> profile-status;
+    in-out property <bool> logging-enabled: false;
+    in-out property <string> log-file-path: "";
+    in-out property <string> log-level: "INFO";
+    in-out property <string> logging-status: "Logging is off";
+    in-out property <bool> logging-status-ok: true;
+
+    // ── Theme Settings ─────────────────────────────────────────────────
+    in-out property <string> theme-mode: "Dark";
+    in-out property <string> editor-font-size: "12px";
+
+    // Active palette colors passed from host
+    in property <color> theme-surface: #161920;
+    in property <color> theme-surface-alt: #12151b;
+    in property <color> theme-border: #262c38;
+    in property <color> theme-text: #e6edf3;
+    in property <color> theme-text-muted: #8b949e;
+    in property <color> theme-accent: #3b82f6;
+    private property <color> on-accent: root.theme-accent.to-oklch().lightness > 0.74 ? #051209 : #ffffff;
+    in property <color> theme-accent-bg: #1e2b45;
+
+    // ── About Info ─────────────────────────────────────────────────────
+    in-out property <string> app-version: "0.1.1";
+    in-out property <int> plugin-count: 0;
+
+    // ── Callbacks ──────────────────────────────────────────────────────
+    callback close-requested();
+    callback default-timeout-changed(string);
+    callback auto-save-changed(bool);
+    callback restore-tabs-changed(bool);
+    callback workspaces-path-changed(string);
+    callback profiling-enabled-changed(bool);
+    callback logging-enabled-changed(bool);
+    callback log-file-path-changed(string);
+    callback log-level-changed(string);
+    callback theme-mode-changed(string);
+    callback editor-font-size-changed(string);
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.close-requested(); }
+    }
+
+    Rectangle {
+        width: 620px;
+        height: 510px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: root.theme-surface;
+        border-radius: 12px;
+        clip: true;
+
+        TouchArea { }
+
+        VerticalLayout {
+            // ── Header ─────────────────────────────────────────────────
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 16px;
+                padding-top: 16px;
+                padding-bottom: 10px;
+                alignment: space-between;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: "Preferences";
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: root.theme-text;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 6px;
+                    background: x-ta.has-hover ? root.theme-accent-bg : transparent;
+                    x-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-requested(); }
+                    }
+                    Image {
+                        width: 16px;
+                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("icons/close.svg");
+                        colorize: root.theme-text-muted;
+                    }
+                }
+            }
+
+            // ── Underline Tab Bar: General | Theme | About ─────────────
+            Rectangle {
+                height: 34px;
+                background: root.theme-surface;
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: root.theme-border;
+                }
+
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 20px;
+                    alignment: start;
+
+                    for label[idx] in ["General", "Theme", "About"]: Rectangle {
+                        height: 34px;
+                        background: transparent;
+
+                        tab-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.active-tab = idx; }
+                        }
+
+                        HorizontalLayout {
+                            cross-axis-alignment: center;
+                            Text {
+                                text: label;
+                                font-size: 12px;
+                                font-weight: idx == root.active-tab ? 700 : 500;
+                                color: idx == root.active-tab ? root.theme-text : (tab-ta.has-hover ? root.theme-text : root.theme-text-muted);
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if idx == root.active-tab: Rectangle {
+                            y: parent.height - 2px;
+                            width: 100%;
+                            height: 2px;
+                            border-radius: 1px;
+                            background: root.theme-accent;
+                        }
+                    }
+                }
+            }
+
+            // ── Tab Content ────────────────────────────────────────────
+            Rectangle {
+                vertical-stretch: 1;
+                background: root.theme-surface-alt;
+
+                // ── TAB 0: GENERAL ─────────────────────────────────────
+                if root.active-tab == 0: ScrollView {
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 12px;
+                        alignment: start;
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            cross-axis-alignment: center;
+                            Text {
+                                width: 195px;
+                                text: "Default Request Timeout (ms)";
+                                font-size: 12px;
+                                color: root.theme-text;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                width: 160px;
+                                text: root.default-timeout-ms;
+                                edited(v) => { root.default-timeout-changed(v); }
+                            }
+                        }
+
+
+                        ThemedCheckBox {
+                            accent: root.theme-accent;
+                            foreground: root.theme-text;
+                            text: "Auto-save workspace changes to disk";
+                            checked: root.auto-save-workspace;
+                            toggled => { root.auto-save-changed(self.checked); }
+                        }
+
+                        ThemedCheckBox {
+                            accent: root.theme-accent;
+                            foreground: root.theme-text;
+                            text: "Restore open request tabs on startup";
+                            checked: root.restore-tabs-on-startup;
+                            toggled => { root.restore-tabs-changed(self.checked); }
+                        }
+
+                        ThemedCheckBox {
+                            accent: root.theme-accent;
+                            foreground: root.theme-text;
+                            text: "Enable kernel resource profiling";
+                            checked: root.profiling-enabled;
+                            toggled => { root.profiling-enabled-changed(self.checked); }
+                        }
+
+                        if root.profile-status != "": TextInput {
+                            text: root.profile-status;
+                            read-only: true;
+                            wrap: char-wrap;
+                            color: root.theme-text-muted;
+                            font-size: 12px;
+                        }
+
+                        Rectangle { height: 1px; background: root.theme-border; }
+
+                        Text {
+                            text: "WORKSPACES";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: root.theme-text-muted;
+                            letter-spacing: 0.8px;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            cross-axis-alignment: center;
+                            Text {
+                                width: 130px;
+                                text: "Workspace Directory";
+                                font-size: 12px;
+                                color: root.theme-text;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                text <=> root.workspaces-path;
+                                placeholder-text: "Path to workspace JSON folder";
+                                accepted(v) => { root.workspaces-path-changed(v); }
+                            }
+                            ModalButton {
+                                label: "Apply";
+                                height: 32px;
+                                bg: root.theme-accent;
+                                fg: root.on-accent;
+                                clicked => { root.workspaces-path-changed(root.workspaces-path); }
+                            }
+                        }
+
+                        if root.workspaces-status != "": Text {
+                            text: root.workspaces-status;
+                            font-size: 12px;
+                            color: root.theme-accent;
+                            wrap: word-wrap;
+                        }
+
+                        Rectangle { height: 1px; background: root.theme-border; }
+
+                        Text {
+                            text: "LOGGING";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: root.theme-text-muted;
+                            letter-spacing: 0.8px;
+                        }
+
+                        ThemedCheckBox {
+                            accent: root.theme-accent;
+                            foreground: root.theme-text;
+                            text: "Enable project-wide file logging";
+                            checked: root.logging-enabled;
+                            toggled => { root.logging-enabled-changed(self.checked); }
+                        }
+
+                        if root.logging-enabled: VerticalLayout {
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+                                Text {
+                                    width: 130px;
+                                    text: "Log File Path *";
+                                    font-size: 12px;
+                                    color: root.theme-text;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    text: root.log-file-path;
+                                    placeholder-text: "e.g. C:/Users/you/.sipa/sipa.log";
+                                    edited(v) => { root.log-file-path-changed(v); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                cross-axis-alignment: center;
+                                Text {
+                                    width: 130px;
+                                    text: "Log Level";
+                                    font-size: 12px;
+                                    color: root.theme-text;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    width: 160px;
+                                    model: ["DEBUG", "INFO", "WARNING", "ERROR"];
+                                    current-value: root.log-level;
+                                    selected(v) => { root.log-level-changed(v); }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.logging-status;
+                            font-size: 12px;
+                            color: root.logging-status-ok ? root.theme-text-muted : (root.theme-surface.to-oklch().lightness > 0.6 ? #b42318 : #ff8585);
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // ── TAB 1: THEME ───────────────────────────────────────
+                if root.active-tab == 1: ScrollView {
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 16px;
+                        alignment: start;
+
+                        Text {
+                            text: "GLOBAL THEME";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: root.theme-text-muted;
+                            letter-spacing: 0.8px;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+
+                            for preset in [
+                                { name: "Dark", bg: #161920, accent: #3b82f6, fg: #e6edf3 },
+                                { name: "Light", bg: #ffffff, accent: #2563eb, fg: #181c22 },
+                                { name: "Woods", bg: #edfbe9, accent: #844822, fg: #30271e },
+                                { name: "Bubblegum", bg: #ffe6f0, accent: #e11d74, fg: #471734 },
+                                { name: "Midnight", bg: #000000, accent: #39ff74, fg: #edfff2 },
+                            ]: Rectangle {
+                                width: 104px;
+                                height: 68px;
+                                border-radius: 8px;
+                                background: preset.bg;
+                                border-width: root.theme-mode == preset.name ? 2px : 0px;
+                                border-color: preset.accent;
+
+                                pt-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.theme-mode-changed(preset.name);
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    alignment: space-between;
+
+                                    Rectangle {
+                                        height: 10px;
+                                        border-radius: 5px;
+                                        background: preset.accent;
+                                    }
+
+                                    Text {
+                                        text: preset.name;
+                                        font-size: 12px;
+                                        font-weight: root.theme-mode == preset.name ? 800 : 600;
+                                        color: preset.fg;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Plugins may override their own theme without affecting the global theme or other plugins. Plugin '+' buttons use each plugin's own brand color.";
+                            font-size: 12px;
+                            color: root.theme-text-muted;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            cross-axis-alignment: center;
+                            Text {
+                                width: 150px;
+                                text: "Editor Font Size";
+                                font-size: 12px;
+                                color: root.theme-text;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                width: 160px;
+                                model: ["11px", "12px", "13px", "14px"];
+                                current-value: root.editor-font-size;
+                                selected(v) => { root.editor-font-size-changed(v); }
+                            }
+                        }
+                    }
+                }
+
+                // ── TAB 2: ABOUT ───────────────────────────────────────
+                if root.active-tab == 2: VerticalLayout {
+                    padding: 22px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        cross-axis-alignment: center;
+                        Image {
+                            width: 32px;
+                            height: 32px;
+                            source: @image-url("icons/sipa.svg");
+                            image-fit: contain;
+                        }
+                        Text {
+                            text: "Sipa";
+                            font-size: 22px;
+                            font-weight: 800;
+                            color: root.theme-text;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 22px;
+                            border-radius: 11px;
+                            background: root.theme-accent;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: "v" + root.app-version;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: root.on-accent;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "Microkernel desktop client for HTTP, WebSocket, gRPC, MCP, and downloadable protocol plugins (Kafka, RabbitMQ, and more).";
+                        font-size: 12px;
+                        color: root.theme-text;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle { height: 1px; background: root.theme-border; }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Architecture: Rust Microkernel + Slint UI + Tokio IPC";
+                            font-size: 12px;
+                            color: root.theme-text-muted;
+                        }
+                        Text {
+                            text: "Registered Plugins: " + root.plugin-count;
+                            font-size: 12px;
+                            color: root.theme-text-muted;
+                        }
+                        Text {
+                            text: "License: Apache-2.0";
+                            font-size: 12px;
+                            color: root.theme-text-muted;
+                        }
+                        Text {
+                            text: "Repository: https://github.com/metamemelord/sipa";
+                            font-size: 12px;
+                            color: root.theme-accent;
+                        }
+                    }
+                }
+            }
+
+            // ── Footer ─────────────────────────────────────────────────
+            Rectangle {
+                height: 48px;
+                background: root.theme-surface;
+
+                Rectangle {
+                    y: 0px;
+                    width: 100%;
+                    height: 1px;
+                    background: root.theme-border;
+                }
+
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    alignment: end;
+                    cross-axis-alignment: center;
+                    ModalButton {
+                        label: "Done";
+                        bg: root.theme-accent;
+                        fg: root.on-accent;
+                        clicked => { root.close-requested(); }
+                    }
+                }
+            }
+        }
+    }
+}

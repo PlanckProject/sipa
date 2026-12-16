@@ -1,0 +1,52 @@
+import { CheckBox } from "std-widgets.slint";
+
+// Retain standard keyboard, pointer and accessibility behavior under a themed face.
+export component ThemedCheckBox inherits Rectangle {
+    in property <color> accent;
+    in property <color> foreground;
+    in property <string> text;
+    in-out property <bool> checked <=> control.checked;
+    callback toggled <=> control.toggled;
+    forward-focus: control;
+    height: 22px;
+
+    HorizontalLayout {
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            cross-axis-self-alignment: center;
+            border-radius: 4px;
+            background: root.checked ? root.accent : transparent;
+            border-width: 1px;
+            border-color: root.checked ? root.accent : root.foreground.transparentize(40%);
+            if root.checked: Image {
+                width: 16px;
+                height: 16px;
+                x: 1px;
+                y: 1px;
+                source: @image-url("icons/check.svg");
+                colorize: root.accent.to-oklch().lightness > 0.74 ? #051209 : #ffffff;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.foreground;
+            vertical-alignment: center;
+        }
+    }
+    if control.has-focus: Rectangle {
+        border-width: 1px;
+        border-color: root.accent;
+        border-radius: 4px;
+        x: -2px;
+        width: parent.width + 4px;
+    }
+    control := CheckBox {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        opacity: 0;
+    }
+}

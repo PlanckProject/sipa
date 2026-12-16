@@ -1,0 +1,24 @@
+[package]
+name = "sipa-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+profiling = ["dep:sysinfo", "dep:cpu-time"]
+
+[dependencies]
+cpu-time = { version = "1.0", optional = true }
+async-trait.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sipa-plugin-sdk.workspace = true
+sysinfo = { version = "0.40.5", optional = true }
+tokio.workspace = true
+tokio-util.workspace = true
+toml.workspace = true
+tracing.workspace = true
+uuid.workspace = true

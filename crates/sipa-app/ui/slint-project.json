@@ -1,0 +1,5 @@
+{
+  "edition": "1.19",
+  "main": "app.slint",
+  "experimental-features": ["component-container"]
+}

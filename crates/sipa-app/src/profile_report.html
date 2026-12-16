@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Sipa · Performance report</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#172338;font:14px/1.5 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1240px;margin:auto;padding:36px 32px}
+header,.bar,.metric{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{margin-bottom:26px}.brand{display:flex;align-items:center;gap:12px;font-weight:650;letter-spacing:.12em;font-size:12px}
+.logo{background:#1747b9;color:white;border-radius:10px;padding:6px 10px;font:700 20px monospace}
+h1,h2,h3,p{margin:0}h1{font-size:30px;letter-spacing:-.8px;margin:14px 0 3px}h2{font-size:18px;letter-spacing:-.3px}h3{font-size:14px}
+p,.muted,small{color:#55657d;font-size:13px}.source{color:#204aa2;background:#e7eefc;border-radius:5px;padding:6px 10px;font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.cards{grid-template-columns:repeat(4,minmax(0,1fr))}
+article,section{background:white;border:1px solid #dce3ed;border-radius:12px;padding:19px 21px;min-width:0}
+section{margin-top:18px}.bar{margin:24px 0 12px}.metric strong{font-size:18px}article b{display:block;font-size:26px;font-weight:600;letter-spacing:-.6px;margin:4px 0}
+select,button{background:white;color:#243955;border:1px solid #c8d3e2;border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer}
+select{margin-left:8px}.chart{position:relative;margin-top:14px}.chart svg{display:block;width:100%;overflow:visible;touch-action:pan-y}
+.axis{display:flex;justify-content:space-between;color:#65738a;font-size:11px;margin-top:3px}
+.tip{position:absolute;background:#13243d;color:white;padding:6px 9px;border-radius:6px;font-size:12px;pointer-events:none;top:0;white-space:nowrap}
+.scroll{overflow:auto;margin:10px -2px 4px}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right;font-size:13px}
+th,td{padding:11px 10px;border-bottom:1px solid #e7ebf2}th{font-weight:600;color:#53627c;background:#f7f9fc}
+td:first-child,th:first-child{text-align:left}td:first-child{font-weight:600}tr:hover td{background:#f6f9ff}
+.mix{display:grid;gap:12px;margin-top:18px}.op{display:grid;grid-template-columns:minmax(150px,25%) 1fr 60px;align-items:center;gap:10px}
+.op span{overflow-wrap:anywhere}.track{background:#edf2f9;border-radius:4px;height:10px}.track i{display:block;height:100%;border-radius:4px;background:#3461ce}.op b{text-align:right}
+footer{padding:20px 2px;color:#52647e;font-size:12px}details{margin-top:12px}summary{cursor:pointer;font-weight:600}
+@media(max-width:800px){main{padding:20px 12px}.grid{grid-template-columns:1fr}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}article,section{padding:14px}.op{grid-template-columns:120px 1fr 38px}}
+@media print{main{padding:0}body{background:white}article,section{break-inside:avoid}button,select{display:none}.scroll{overflow:visible}table{font-size:10px}td,th{padding:6px}}
+</style>
+</head>
+<body>
+<main>
+<header><div><div class="brand"><span class="logo">S</span>SIPA / DIAGNOSTICS</div>
+<h1>Performance report</h1><p id="capture"></p></div>
+<div class="source">__SOURCE__</div></header>
+<div id="cards" class="grid cards"></div>
+<div class="bar"><h2>UI &amp; host</h2><p id="thread"></p></div>
+<div class="grid" id="charts"></div>
+<section><h2>Desktop process</h2><div class="scroll" id="resources"></div>
+<p>Host totals include the UI, kernel and built-in plugins. UI thread CPU measures the event loop thread only. Disk figures are changes in process counters during the sampled window.</p></section>
+<section><div class="metric"><h2>System memory</h2><strong id="sys"></strong></div><div id="ram" class="mix"></div></section>
+<div class="bar"><h2>Plugins</h2><label>Activity<select id="plugin"><option value="">All plugins</option></select></label></div>
+<div class="grid" id="activity"></div>
+<section><h2>Plugin resources</h2><div class="scroll" id="plugin-resources"></div>
+<p>Dispatch CPU measures the host thread while polling plugin operations. It excludes time waiting on I/O, spawned background tasks and child processes. Built-ins share host RAM. A dash indicates no measurement.</p></section>
+<div id="children" hidden><div class="bar"><h2>External plugin processes</h2><select id="process"></select></div>
+<div class="grid" id="child-charts"></div><section><div class="scroll" id="child-table"></div></section></div>
+<section><h2>Requests by operation</h2><p>Completed calls and successful stream opens since recording began</p><div id="mix" class="mix"></div></section>
+<section><h2>Plugin performance</h2><div class="scroll" id="plugins"></div>
+<p>Latency measures unary calls from dispatch to completion. Failures include unsuccessful responses and execution errors. Streams are counted separately.</p></section>
+
+<footer><p id="notes"></p>
+<details><summary>How to read this report</summary>
+<p>CPU is sampled process usage. One fully used logical core is 100%. Short bursts can fall between samples. RSS is resident physical memory. Virtual memory follows the operating system’s process accounting. The first sample provides a baseline.</p>
+<p>Charts retain the latest 900 samples. The request totals cover the whole recording. Samples exclude request URLs, bodies, header values, environment variables and console contents. The file contains plugin identifiers, operation names and local process IDs.</p></details>
+<div class="bar"><button onclick="window.print()">Print / Save PDF</button><button id="download">Export samples as JSON</button></div>
+</footer></main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), samples=JSON.parse($('data').textContent);
+const first=samples[0], last=samples.at(-1), plugins=last.plugins, host=last.kernel_process;
+const n=x=>Number(x).toLocaleString('en-US',{maximumFractionDigits:2});
+const bytes=x=>{let i=0;while(x>=1024 && i<4){x/=1024;i++}return n(x)+' '+['B','KiB','MiB','GiB','TiB'][i]};
+const pct=x=>n(x)+'%', ms=x=>x==null?'—':n(x)+' ms', time=x=>new Date(x).toLocaleTimeString();
+const sum=k=>plugins.reduce((v,p)=>v+p.execution_metrics[k],0), peak=(a,k)=>Math.max(...a.map(p=>p[k]));
+const count=sum('total_requests'),failed=sum('failed_requests'), elapsed=last.uptime_ms-first.uptime_ms;
+function node(parent,tag,text,cls){const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;parent.append(el);return el}
+$('capture').textContent=new Date(first.captured_at_ms).toLocaleString()+' – '+time(last.captured_at_ms)+'  ·  '+n(samples.length)+' samples  ·  '+n(elapsed/1000)+' s displayed';
+function card(label,value,note){const el=node($('cards'),'article');node(el,'p',label);node(el,'b',value);node(el,'small',note)}
+const hosts=samples.map(s=>s.kernel_process);
+card('Host memory',bytes(host.memory_rss_bytes),'Peak '+bytes(peak(hosts,'memory_rss_bytes')));
+card('Host CPU',pct(host.cpu_usage_percent),'Peak '+pct(peak(hosts,'cpu_usage_percent')));
+card('Requests',n(count),n(failed)+' failed'+(count?' · '+pct(100*failed/count):''));
+card('Mean latency',count?ms(plugins.reduce((v,p)=>v+p.execution_metrics.avg_latency_ms*p.execution_metrics.total_requests,0)/count):'—',bytes(sum('total_bytes_received'))+' received');
+function table(id,head,rows){
+ const t=node($(id),'table'),h=node(node(t,'thead'),'tr'),b=node(t,'tbody');
+ head.forEach(x=>node(h,'th',x));
+ for(const row of rows){const tr=node(b,'tr');row.forEach(x=>node(tr,'td',x))}
+}
+const processes=new Map();
+function track(name,m,s){if(!m||m.state!=='Running')return;const key=name+' · PID '+m.pid;
+ if(!processes.has(key))processes.set(key,[]);
+ processes.get(key).push({...m,t:s.captured_at_ms})}
+for(const s of samples){track('Sipa',s.kernel_process,s);for(const p of s.plugins)track(p.plugin_id,p.process_metrics,s)}
+const delta=(a,k)=>Math.max(0,a.at(-1)[k]-a[0][k]);
+const resources=[];
+for(const [name,a] of processes){
+ if(resources.length)node($('process'),'option',name);
+ const p=a.at(-1);
+ resources.push([name,pct(p.cpu_usage_percent),pct(peak(a,'cpu_usage_percent')),bytes(p.memory_rss_bytes),bytes(peak(a,'memory_rss_bytes')),bytes(p.virtual_memory_bytes),bytes(delta(a,'disk_read_bytes')),bytes(delta(a,'disk_written_bytes')),n(p.run_time_secs)+' s'])
+}
+const columns=['Process','CPU','Peak CPU','RSS','Peak RSS','Virtual','Read','Written','Uptime'];
+table('resources',columns,resources.slice(0,1));
+if(resources.length>1){
+ $('children').hidden=false;
+ table('child-table',columns,resources.slice(1));
+}
+function chart(container,label,a,values,fmt,color){
+ const box=node($(container),'article'),heading=node(box,'div',null,'metric');
+ node(heading,'h3',label);node(heading,'strong',fmt(values.at(-1))).style.color=color;
+ const wrap=node(box,'div',null,'chart'),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+ svg.setAttribute('viewBox','0 0 500 134');wrap.append(svg);
+ function shape(tag,attrs){const el=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);svg.append(el);return el}
+ const hi=Math.max(...values),start=a[0].t,end=a.at(-1).t,span=Math.max(1,end-start);
+ const x=i=>3+494*(a[i].t-start)/span,y=i=>128-113*values[i]/(hi||1);
+ for(let i=0;i<=4;i++)shape('line',{x1:3,x2:497,y1:128-i*28,y2:128-i*28,stroke:'#e5ebf4'});
+ const line=values.map((_,i)=>(i?'L':'M')+x(i)+' '+y(i)).join(' ');
+ shape('path',{d:line+' L'+x(values.length-1)+' 128 L3 128Z',fill:color,opacity:.09});
+ shape('path',{d:line,stroke:color,'stroke-width':2.3,fill:'none','stroke-linejoin':'round'});
+ const mark=shape('circle',{cx:x(values.length-1),cy:y(values.length-1),r:3,fill:color});
+ const axis=node(box,'div',null,'axis');[time(start),'Peak '+fmt(hi),time(end)].forEach(v=>node(axis,'span',v));
+ const tip=node(wrap,'div',null,'tip');tip.hidden=true;
+ svg.onpointermove=e=>{const r=svg.getBoundingClientRect(),pos=(e.clientX-r.left)/r.width;
+ let i=0;while(i+1<a.length&&x(i)+x(i+1)<pos*1000)i++;
+ mark.setAttribute('cx',x(i));mark.setAttribute('cy',y(i));
+ tip.hidden=false;tip.textContent=time(a[i].t)+' · '+fmt(values[i]);tip.style.left=Math.max(0,Math.min(r.width-tip.offsetWidth,pos*r.width))+'px'};
+ svg.onpointerleave=()=>{tip.hidden=true;mark.setAttribute('cx',x(values.length-1));mark.setAttribute('cy',y(values.length-1))};
+}
+function rate(a,k){return a.map((p,i)=>i?Math.max(0,p[k]-a[i-1][k])*1000/Math.max(1,p.t-a[i-1].t):0)}
+function processCharts(id,a){
+ $(id).replaceChildren();if(!a)return;
+ chart(id,'Resident memory',a,a.map(p=>p.memory_rss_bytes),bytes,'#235acc');
+ chart(id,'Process CPU',a,a.map(p=>p.cpu_usage_percent),pct,'#087969');
+ chart(id,'Disk reads',a,rate(a,'disk_read_bytes'),x=>bytes(x)+'/s','#774aba');
+ chart(id,'Disk writes',a,rate(a,'disk_written_bytes'),x=>bytes(x)+'/s','#ad5018');
+}
+processCharts('charts',processes.values().next().value);
+const thread=samples.filter(s=>s.ui_thread_cpu_us!=null).map(s=>({t:s.captured_at_ms,cpu:s.ui_thread_cpu_us}));
+if(thread.length>1){
+ $('thread').textContent='UI thread · '+ms(delta(thread,'cpu')/1000)+' of CPU time';
+ chart('charts','UI thread CPU',thread,rate(thread,'cpu').map(v=>v/10000),pct,'#3157bb');
+ const sys=samples.map(s=>({t:s.captured_at_ms}));
+ chart('charts','System memory in use',sys,samples.map(s=>s.system_memory_used_bytes),bytes,'#087969');
+} else $('thread').textContent='UI thread measurements unavailable for this capture';
+function draw(){processCharts('child-charts',processes.get($('process').value))}
+$('process').onchange=draw;draw();
+for(const p of plugins)node($('plugin'),'option',p.plugin_id);
+function activity(){
+ $('activity').replaceChildren();
+ const id=$('plugin').value;
+ const a=samples.map(s=>{
+  const selected=s.plugins.filter(p=>!id||p.plugin_id===id);
+  const total=k=>selected.reduce((v,p)=>v+(p.execution_metrics[k]||0),0);
+  return {t:s.captured_at_ms,calls:total('total_requests'),received:total('total_bytes_received'),errors:total('failed_requests'),active:total('active_sessions'),cpu:total('dispatch_cpu_us'),hasCpu:selected.some(p=>p.execution_metrics.dispatch_cpu_us!=null)}
+ });
+ chart('activity','Request rate',a,rate(a,'calls'),x=>n(x)+'/s','#235acc');
+ chart('activity','Response throughput',a,rate(a,'received'),x=>bytes(x)+'/s','#087969');
+ chart('activity','Active streams',a,a.map(p=>p.active),n,'#774aba');
+ if(a.some(p=>p.hasCpu))chart('activity','Host CPU on plugin dispatch',a,rate(a,'cpu').map(x=>x/10000),pct,'#ad5018');
+ else chart('activity','Failed requests',a,a.map(p=>p.errors),n,'#ad5018');
+}
+$('plugin').onchange=activity;activity();
+table('plugin-resources',['Plugin','Runtime','Dispatch CPU time','Process CPU','Resident memory','Read','Written'],plugins.map(p=>{
+ const proc=p.process_metrics,m=p.execution_metrics;
+ const a=processes.get(p.plugin_id+' · PID '+p.pid);
+ return [p.plugin_id,p.pid?'External':'Built-in',m.dispatch_cpu_us==null?'—':ms(m.dispatch_cpu_us/1000),
+ proc?pct(proc.cpu_usage_percent):'Shared',proc?bytes(proc.memory_rss_bytes):'Shared',
+ a?bytes(delta(a,'disk_read_bytes')):'—',a?bytes(delta(a,'disk_written_bytes')):'—']
+}));
+function bar(parent,label,value,max,display){const row=node(parent,'div',null,'op');node(row,'span',label);
+ const track=node(row,'div',null,'track');node(track,'i').style.width=(max?100*value/max:0)+'%';node(row,'b',display)}
+const mix=[];
+for(const p of plugins){
+ const m=p.execution_metrics;
+ for(const [op,num] of Object.entries(m.operations||{}))mix.push([p.plugin_id+' / '+op,num]);
+ if(m.total_streams_opened)mix.push([p.plugin_id+' / stream',m.total_streams_opened])
+}
+mix.sort((a,b)=>b[1]-a[1]);
+for(const [name,value] of mix)bar($('mix'),name,value,mix[0][1],n(value));
+if(!mix.length)node($('mix'),'p','No requests completed during this recording.');
+table('plugins',['Plugin','Requests','Failed','Received','Min','Mean','Max','Last','Streams','Active'],plugins.map(p=>{
+ const m=p.execution_metrics;
+ return [p.plugin_id,n(m.total_requests),n(m.failed_requests),bytes(m.total_bytes_received),ms(m.min_latency_ms),...['avg_latency_ms','max_latency_ms','last_latency_ms'].map(k=>m.total_requests?ms(m[k]):'—'),n(m.total_streams_opened),n(m.active_sessions)]
+}));
+const used=last.system_memory_used_bytes,total=last.system_memory_total_bytes;
+$('sys').textContent=bytes(used)+' / '+bytes(total);
+bar($('ram'),'Used across system',used,total,pct(100*used/(total||1)));
+$('notes').textContent='Host uptime '+n(last.uptime_ms/1000)+' s · '+n(last.total_active_sessions)+' active sessions · '+n(plugins.length)+' registered plugins';
+$('download').onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(samples,null,2)],{type:'application/json'}));const link=node(document.body,'a');link.download='sipa-samples.json';link.href=url;link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+</script>
+</body></html>

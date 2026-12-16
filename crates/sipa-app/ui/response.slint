@@ -1,0 +1,410 @@
+import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
+import { ThemedCheckBox } from "controls.slint";
+
+export struct UiResponseField {
+    key: string,
+    value: string,
+}
+
+export struct UiBodyLine {
+    line-number: int,
+    text: string,
+    direction: string,
+    foldable: bool,
+    collapsed: bool,
+    summary: string,
+    source-line: int,
+}
+
+export component ResponseContent inherits Rectangle {
+    in property <length> pane-width;
+    in property <string> body;
+    in property <string> format;
+    in property <string> numbers;
+    in property <[UiBodyLine]> body-lines;
+    in property <bool> has-folds: false;
+    in property <bool> has-collapsed: false;
+    in property <[UiResponseField]> fields;
+    in property <string> raw-fields;
+    in property <string> raw-body;
+    in property <[string]> dump;
+    in property <[string]> compact-dump;
+    in property <string> details-label;
+    in property <string> dump-note;
+    in property <int> request-index;
+    in property <color> foreground;
+    in property <color> muted;
+    in property <color> track;
+    in property <color> selected-bg;
+    in property <color> accent;
+    in property <color> divider;
+    private property <color> sent-color: root.accent.to-oklch().lightness > 0.62
+        ? root.accent.darker(34%) : root.accent.brighter(42%);
+    callback toggle-body-fold(int);
+    callback collapse-all-body();
+    callback expand-all-body();
+    private property <int> section: 0;
+    private property <bool> raw-body-mode: false;
+    private property <bool> raw-fields-mode: false;
+    private property <bool> has-response: root.format != "";
+    private property <bool> raw: root.section == 0 ? root.raw-body-mode : root.raw-fields-mode;
+    changed request-index => {
+        root.section = 0;
+        root.raw-body-mode = false;
+        root.raw-fields-mode = false;
+    }
+    changed has-response => { if !root.has-response { root.section = 0; } }
+    min-width: 0px;
+    min-height: 0px;
+    clip: true;
+    VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        spacing: 8px;
+
+        if root.has-response: HorizontalLayout {
+            spacing: 6px;
+            cross-axis-alignment: center;
+            Rectangle {
+                height: 28px;
+                background: root.track;
+                border-radius: 6px;
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 2px;
+                    for label[idx] in ["Body", root.details-label, "Raw Response"]: Rectangle {
+                        background: idx == root.section || hit.has-hover ? root.selected-bg : transparent;
+                        border-radius: 4px;
+                        accessible-role: button;
+                        accessible-label: label;
+                        accessible-action-default => { root.section = idx; }
+                        HorizontalLayout {
+                            padding-left: root.pane-width < 410px ? 5px : 10px;
+                            padding-right: root.pane-width < 410px ? 5px : 10px;
+                            spacing: 5px;
+                            cross-axis-alignment: center;
+                            if idx == 1 && root.pane-width > 420px: Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/headers.svg");
+                                colorize: root.section == 1 ? root.accent : root.muted;
+                            }
+                            Text {
+                                text: label;
+                                color: root.section == idx ? root.foreground : root.muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        hit := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.section = idx; }
+                        }
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.section == 0 && !root.raw-body-mode && root.has-folds: HorizontalLayout {
+                spacing: 4px;
+                cross-axis-alignment: center;
+                if root.has-collapsed: Rectangle {
+                    height: 24px;
+                    border-radius: 4px;
+                    background: exp-hit.has-hover ? root.selected-bg : root.track;
+                    exp-hit := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.expand-all-body(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 8px;
+                        spacing: 4px;
+                        cross-axis-alignment: center;
+                        Image {
+                            width: 13px;
+                            height: 13px;
+                            source: @image-url("icons/chevron-down.svg");
+                            colorize: root.foreground;
+                        }
+                        Text {
+                            text: "Expand All";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: root.foreground;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 24px;
+                    border-radius: 4px;
+                    background: col-hit.has-hover ? root.selected-bg : root.track;
+                    col-hit := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.collapse-all-body(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 8px;
+                        spacing: 4px;
+                        cross-axis-alignment: center;
+                        Image {
+                            width: 13px;
+                            height: 13px;
+                            source: @image-url("icons/chevron-right.svg");
+                            colorize: root.foreground;
+                        }
+                        Text {
+                            text: "Collapse All";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: root.foreground;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            if root.section == 0 && root.pane-width > 480px: Text {
+                text: root.format;
+                font-size: 12px;
+                color: root.muted;
+                vertical-alignment: center;
+            }
+            if root.section == 0: ThemedCheckBox {
+                cross-axis-self-alignment: center;
+                text: "Raw";
+                foreground: root.foreground;
+                accent: root.accent;
+                checked <=> root.raw-body-mode;
+            }
+            if root.section == 1: ThemedCheckBox {
+                cross-axis-self-alignment: center;
+                text: "Raw";
+                foreground: root.foreground;
+                accent: root.accent;
+                checked <=> root.raw-fields-mode;
+            }
+        }
+
+        if root.has-response && root.section == 0 && !root.raw: Rectangle {
+            vertical-stretch: 1;
+            border-width: 1px;
+            border-color: root.divider;
+            border-radius: 6px;
+            background: root.track.darker(8%);
+            clip: true;
+
+            ListView {
+                width: 100%;
+                height: 100%;
+                for line in root.body-lines: Rectangle {
+                    height: 20px;
+                    background: transparent;
+
+                    HorizontalLayout {
+                        spacing: 0px;
+
+                        // Line number gutter
+                        Rectangle {
+                            width: 44px;
+                            background: root.track;
+                            Text {
+                                x: 0px;
+                                width: parent.width - 6px;
+                                height: parent.height;
+                                text: line.line-number;
+                                font-family: "Consolas";
+                                font-size: 12px;
+                                color: root.muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Fold toggle chevron
+                        Rectangle {
+                            width: 22px;
+                            background: line.foldable && fold-ta.has-hover ? root.selected-bg : root.track;
+                            fold-ta := TouchArea {
+                                enabled: line.foldable;
+                                mouse-cursor: line.foldable ? pointer : default;
+                                clicked => { root.toggle-body-fold(line.source-line); }
+                            }
+                            if line.foldable: Image {
+                                width: 14px;
+                                height: 14px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                source: line.collapsed ? @image-url("icons/chevron-right.svg") : @image-url("icons/chevron-down.svg");
+                                colorize: line.collapsed ? root.accent : root.muted;
+                            }
+                        }
+
+                        // Subtle gutter border
+                        Rectangle {
+                            width: 1px;
+                            background: root.divider;
+                        }
+
+                        // Line text + optional collapsed summary pill
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            alignment: start;
+                            cross-axis-alignment: center;
+
+                            TextInput {
+                                read-only: true;
+                                single-line: true;
+                                font-family: "Consolas";
+                                font-size: 13px;
+                                color: line.direction == "sent" ? root.sent-color : root.foreground;
+                                vertical-alignment: center;
+                                text: line.text;
+                            }
+
+                            if line.collapsed && line.summary != "": Rectangle {
+                                height: 16px;
+                                border-radius: 4px;
+                                background: sum-ta.has-hover ? root.accent.transparentize(75%) : root.selected-bg;
+                                sum-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-body-fold(line.source-line); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    cross-axis-alignment: center;
+                                    Text {
+                                        text: line.summary;
+                                        font-family: "Consolas";
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: root.accent;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !root.has-response || (root.section == 0 && root.raw) || (root.section == 1 && root.raw): HorizontalLayout {
+            vertical-stretch: 1;
+            editor := TextEdit {
+                horizontal-stretch: 1;
+                read-only: true;
+                text: !root.has-response ? root.body : root.section == 1 ? root.raw-fields : root.raw-body;
+                font-family: "Consolas";
+                font-size: 13px;
+                wrap: no-wrap;
+            }
+        }
+
+        if root.has-response && root.section == 1 && !root.raw: Rectangle {
+            vertical-stretch: 1;
+            border-width: 1px;
+            border-color: root.divider;
+            border-radius: 6px;
+            clip: true;
+            VerticalLayout {
+                padding: 1px;
+                Rectangle {
+                    height: 30px;
+                    background: root.track;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        spacing: 16px;
+                        cross-axis-alignment: center;
+                        Text {
+                            width: root.pane-width * 0.32;
+                            text: "Key";
+                            vertical-alignment: center;
+                            font-weight: 600;
+                            color: root.muted;
+                        }
+                        Text {
+                            text: "Value";
+                            vertical-alignment: center;
+                            font-weight: 600;
+                            color: root.muted;
+                        }
+                    }
+                }
+                if root.fields.length == 0: Text {
+                    text: "No fields returned";
+                    color: root.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if root.fields.length > 0: ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        for field in root.fields: Rectangle {
+                            Rectangle { y: 0px; height: 1px; background: root.divider; }
+                            HorizontalLayout {
+                                padding: 8px;
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 16px;
+                                TextInput {
+                                    width: root.pane-width * 0.32;
+                                    text: field.key;
+                                    read-only: true;
+                                    wrap: char-wrap;
+                                    font-weight: 600;
+                                    color: root.foreground;
+                                }
+                                TextInput {
+                                    horizontal-stretch: 1;
+                                    text: field.value;
+                                    read-only: true;
+                                    wrap: char-wrap;
+                                    font-family: "Consolas";
+                                    color: root.foreground;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.has-response && root.section == 2: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 6px;
+            Text {
+                text: root.dump-note;
+                color: root.muted;
+                wrap: word-wrap;
+                font-size: 11px;
+            }
+            ListView {
+                vertical-stretch: 1;
+                for line[idx] in (root.pane-width < 610px ? root.compact-dump : root.dump): Rectangle {
+                    height: 21px;
+                    background: mod(idx, 2) == 0 ? root.track : transparent;
+                    TextInput {
+                        read-only: true;
+                        x: 6px;
+                        width: parent.width - 8px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        font-family: "Consolas";
+                        font-size: root.pane-width < 345px ? 11px : 13px;
+                        color: root.foreground;
+                        text: line;
+                    }
+                }
+            }
+        }
+    }
+}

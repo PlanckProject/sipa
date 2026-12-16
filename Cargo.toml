@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/sipa-plugin-sdk",
+    "crates/sipa-kernel",
+    "crates/sipa-app",
+]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# Internal workspace crates
+sipa-plugin-sdk = { path = "crates/sipa-plugin-sdk" }
+sipa-kernel = { path = "crates/sipa-kernel" }
+
+# Async runtime & IPC
+tokio = { version = "1.54.2", features = ["full"] }
+tokio-util = { version = "0.7.20", features = ["codec"] }
+futures-util = { version = "0.3.34", features = ["sink"] }
+async-trait = "0.1.92"
+
+# UI
+slint = "1.19.1"
+slint-build = "1.19.1"
+
+# Serde & formats
+prost = "0.14.6"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+quick-xml = { version = "0.42.0", features = ["serialize"] }
+serde_urlencoded = "0.7.1"
+serde_yaml_ng = "0.10.0"
+toml = "1.2.3"
+csv = "1.4.0"
+
+# Utilities
+base64 = "0.23.1"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+sha2 = "0.11.3"
+tracing = "0.1.44"
