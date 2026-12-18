@@ -1,0 +1,242 @@
+name: Release Sipa
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: sipa-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Find sources prepared by an earlier attempt
+        id: prepared
+        if: github.run_attempt != 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifact=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            -f name=sipa-release-source --jq '.artifacts[] | select(.expired == false) | .id')
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+
+      - name: Bump the workspace patch version
+        if: steps.prepared.outputs.artifact == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git --hostname github.com
+          mkdir prepared
+          git clone --no-checkout "https://github.com/$GITHUB_REPOSITORY.git" sipa
+          cd sipa
+          git switch --create release "$GITHUB_SHA"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          rustup toolchain install stable --profile minimal
+          rustup run stable rustc --version | cut -d ' ' -f 2 > ../prepared/rust-version
+          version=$(python3 - <<'PY'
+          import re
+          import tomllib
+          from pathlib import Path
+
+          manifest = Path('Cargo.toml')
+          contents = manifest.read_text()
+          major, minor, patch = map(int, tomllib.loads(contents)['workspace']['package']['version'].split('.'))
+          version = f'{major}.{minor}.{patch + 1}'
+          updated, count = re.subn(r'(?m)(^\[workspace\.package\]\n[^\[]*?^version = )"[^"\n]+"',
+                                   lambda match: f'{match[1]}"{version}"', contents)
+          if count != 1 or tomllib.loads(updated)['workspace']['package']['version'] != version:
+              raise SystemExit('Could not update workspace.package.version')
+          manifest.write_text(updated)
+          print(version)
+          PY
+          )
+          cargo +stable update --workspace
+          git commit -m "Release v$version" -- Cargo.toml Cargo.lock
+          git bundle create ../prepared/release.bundle release "^$GITHUB_SHA"
+          git archive --prefix=sipa/ --output=../prepared/source.tar HEAD
+          printf '%s\n' "$version" > ../prepared/version
+
+      - uses: actions/upload-artifact@v7
+        if: steps.prepared.outputs.artifact == ''
+        with:
+          name: sipa-release-source
+          path: prepared/
+          if-no-files-found: error
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: sipa-release-source
+          path: prepared
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig-dev libudev-dev libwayland-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
+
+      - name: Build and package Sipa
+        env:
+          RELEASE_TARGET: ${{ matrix.target }}
+        run: |
+          tar -xf prepared/source.tar
+          version=$(<prepared/version)
+          rust_version=$(<prepared/rust-version)
+          rustup toolchain install "$rust_version" --profile minimal --target "$RELEASE_TARGET"
+          cd sipa
+          cargo +"$rust_version" build --release --locked --bin sipa-app --target "$RELEASE_TARGET"
+          binary=sipa-app
+          if [[ $RUNNER_OS == Windows ]]; then
+            binary+=.exe
+          fi
+          mkdir ../dist package
+          cp -p "target/$RELEASE_TARGET/release/$binary" LICENSE package/
+          tar -czf "../dist/sipa-app-v$version-$RELEASE_TARGET.tar.gz" -C package .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sipa-app-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: sipa-release-source
+          path: prepared
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: sipa-app-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify the release archives
+        run: |
+          tag="v$(<prepared/version)"
+          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc x86_64-apple-darwin aarch64-apple-darwin; do
+            archive="dist/sipa-app-$tag-$target.tar.gz"
+            if [[ ! -s $archive ]]; then
+              echo "Missing release archive $archive" >&2
+              exit 1
+            fi
+          done
+
+      - name: Push the version commit and tag
+        env:
+          GH_TOKEN: ${{ secrets.GH_ACTIONS_PAT }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.GH_ACTIONS_CRATES_IO_PAT }}
+        run: |
+          : "${GH_TOKEN:?Set the GH_ACTIONS_PAT secret}"
+          : "${CARGO_REGISTRY_TOKEN:?Set the GH_ACTIONS_CRATES_IO_PAT secret}"
+          gh auth setup-git --hostname github.com
+          git clone --no-checkout "https://github.com/$GITHUB_REPOSITORY.git" release-repo
+          git -C release-repo fetch "$PWD/prepared/release.bundle" release
+          commit=$(git -C release-repo rev-parse FETCH_HEAD)
+          tag="v$(<prepared/version)"
+          remote_tag=$(git -C release-repo ls-remote --refs origin "refs/tags/$tag")
+          if [[ -z $remote_tag ]]; then
+            git -C release-repo push --atomic origin "$commit:refs/heads/main" "$commit:refs/tags/$tag"
+          elif [[ ${remote_tag%%$'\t'*} != "$commit" ]]; then
+            echo "Tag $tag is already assigned to another commit" >&2
+            exit 1
+          fi
+
+      - name: Publish the plugin SDK to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.GH_ACTIONS_CRATES_IO_PAT }}
+        run: |
+          version=$(<prepared/version)
+          rust_version=$(<prepared/rust-version)
+          tar -xf prepared/source.tar
+          cd sipa
+          rustup toolchain install "$rust_version" --profile minimal
+
+          status=$(curl --silent --show-error --retry 3 --output index.json --write-out '%{http_code}' \
+            https://index.crates.io/si/pa/sipa-plugin-sdk)
+          case $status in
+            200) checksum=$(jq -r --arg version "$version" 'select(.vers == $version) | .cksum' index.json) ;;
+            404) checksum='' ;;
+            *) echo "Could not read the crates.io index (HTTP $status)" >&2; exit 1 ;;
+          esac
+          rm index.json
+          if [[ -z $checksum ]]; then
+            cargo +"$rust_version" publish --locked -p sipa-plugin-sdk
+          else
+            cargo +"$rust_version" package --locked --no-verify -p sipa-plugin-sdk
+            local_checksum=$(sha256sum "target/package/sipa-plugin-sdk-$version.crate")
+            if [[ ${local_checksum%% *} != "$checksum" ]]; then
+              echo "SDK version $version already exists on crates.io with different contents" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Publish the GitHub release with the changelog
+        env:
+          GH_TOKEN: ${{ secrets.GH_ACTIONS_PAT }}
+        run: |
+          shopt -s nullglob
+          tag="v$(<prepared/version)"
+          assets=(dist/sipa-app-"$tag"-*.tar.gz)
+          if [[ ${#assets[@]} -ne 4 ]]; then
+            echo "Expected four Sipa app archives for $tag" >&2
+            exit 1
+          fi
+          commit=$(git -C release-repo rev-parse FETCH_HEAD)
+          previous=$(git -C release-repo describe --tags --abbrev=0 --match 'v[0-9]*' "$commit^" 2>/dev/null || true)
+          range="$commit^"
+          if [[ -n $previous ]]; then
+            range="$previous..$range"
+          fi
+          printf '## Changes\n\n' > changelog.md
+          git -C release-repo log --no-merges --format='- %s (%h)' "$range" >> changelog.md
+
+          if release=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null); then
+            if [[ $(jq -r '.isDraft' <<< "$release") == true ]]; then
+              gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --notes-file changelog.md
+            else
+              for asset in "${assets[@]}"; do
+                if ! jq -e --arg name "${asset##*/}" 'any(.assets[]; .name == $name)' <<< "$release" >/dev/null; then
+                  echo "The published release is missing ${asset##*/}" >&2
+                  exit 1
+                fi
+              done
+            fi
+          else
+            gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "Sipa $tag" --notes-file changelog.md
+          fi

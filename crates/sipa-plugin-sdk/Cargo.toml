@@ -3,6 +3,8 @@ name = "sipa-plugin-sdk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Plugin contracts and IPC support for the Sipa desktop client"
+repository = "https://github.com/PlanckProject/sipa"
 
 [dependencies]
 async-trait.workspace = true
