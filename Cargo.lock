@@ -4296,7 +4296,7 @@ dependencies = [
 
 [[package]]
 name = "sipa-app"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "arboard",
  "async-trait",
@@ -4335,7 +4335,7 @@ dependencies = [
 
 [[package]]
 name = "sipa-kernel"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "async-trait",
  "cpu-time",
@@ -4356,7 +4356,7 @@ dependencies = [
 
 [[package]]
 name = "sipa-plugin-sdk"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "async-trait",
  "futures-util",
