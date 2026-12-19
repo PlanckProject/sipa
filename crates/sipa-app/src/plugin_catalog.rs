@@ -1,7 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
@@ -10,15 +9,12 @@ use serde::Deserialize;
 use sipa_kernel::{InstalledPluginMeta, PluginManager};
 use sipa_plugin_sdk::KERNEL_API_VERSION;
 
-pub const TARGET: &str = env!("SIPA_TARGET");
+use crate::github::{self, API, ARCHIVE_LIMIT, Asset, Result, TARGET};
+
 pub const BROWSE_URL: &str =
     "https://github.com/search?q=org%3APlanckProject+sipa-plugin-&type=repositories";
-const API: &str = "https://api.github.com";
-const ARCHIVE_LIMIT: u64 = 128 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 64 * 1024;
 const REPO_PREFIX: &str = "sipa-plugin-";
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Deserialize)]
 struct SearchPage {
@@ -35,19 +31,6 @@ struct Repository {
     name: String,
     full_name: String,
     description: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    assets: Vec<Asset>,
-}
-
-#[derive(Clone, Deserialize)]
-struct Asset {
-    name: String,
-    size: u64,
-    digest: Option<String>,
 }
 
 #[derive(Clone)]
@@ -75,38 +58,12 @@ impl CatalogPlugin {
     }
 }
 
-fn github(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .user_agent(concat!("Sipa/", env!("CARGO_PKG_VERSION")))
-        .https_only(true)
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .unversioned_rustls_crypto_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
-                ))
-                .build(),
-        )
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent()
-}
-
-fn github_json<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, url: &str) -> Result<T> {
-    let response = agent
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .call()?;
-    Ok(serde_json::from_reader(
-        response.into_body().into_reader().take(8 * 1024 * 1024),
-    )?)
-}
-
 pub fn discover() -> Result<Catalog> {
-    let agent = github(Duration::from_secs(12));
+    let agent = github::client(Duration::from_secs(12));
     let mut plugins = Vec::new();
     let mut release_check_failed = false;
     for page in 1..=10 {
-        let result: SearchPage = github_json(
+        let result: SearchPage = github::json(
             &agent,
             &format!(
                 "{API}/search/repositories?q=org%3APlanckProject+sipa-plugin-&per_page=100&page={page}"
@@ -137,15 +94,8 @@ pub fn discover() -> Result<Catalog> {
                 tag: String::new(),
                 asset: None,
             };
-            let release = github_json::<Release>(
-                &agent,
-                &format!(
-                    "{API}/repos/PlanckProject/{}/releases/latest",
-                    plugin.repository
-                ),
-            );
-            match release {
-                Ok(release) => {
+            match github::latest_release(&agent, &plugin.repository) {
+                Ok(Some(release)) => {
                     let version = release
                         .tag_name
                         .strip_prefix('v')
@@ -165,11 +115,7 @@ pub fn discover() -> Result<Catalog> {
                         plugin.status = "Unrecognized release version";
                     }
                 }
-                Err(err)
-                    if matches!(
-                        err.downcast_ref::<ureq::Error>(),
-                        Some(ureq::Error::StatusCode(404))
-                    ) => {}
+                Ok(None) => {}
                 Err(err) => {
                     tracing::warn!(plugin_id = %plugin.id, %err, "Could not check GitHub release");
                     plugin.status = "Release check failed";
@@ -210,37 +156,12 @@ pub fn install(
     }) {
         return Err("This release or a newer version is already installed".into());
     }
-    if asset.size == 0 || asset.size > ARCHIVE_LIMIT {
-        return Err("Plugin archive exceeds the download limit or is empty".into());
-    }
-
     fs::create_dir_all(manager.plugins_dir())?;
     let stage = tempfile::Builder::new()
         .prefix(".download-")
         .tempdir_in(manager.plugins_dir())?;
     let archive_path = stage.path().join("release.tar.gz");
-    let mut archive_file = File::create(&archive_path)?;
-    let url = format!(
-        "https://github.com/PlanckProject/{}/releases/download/{}/{}",
-        plugin.repository, plugin.tag, asset.name
-    );
-    let response = github(Duration::from_secs(180)).get(&url).call()?;
-    let downloaded = io::copy(
-        &mut response.into_body().into_reader().take(asset.size + 1),
-        &mut archive_file,
-    )?;
-    drop(archive_file);
-    if downloaded != asset.size {
-        return Err("Downloaded archive does not match the published size".into());
-    }
-    if let Some(digest) = &asset.digest {
-        PluginManager::verify_sha256(
-            &archive_path,
-            digest
-                .strip_prefix("sha256:")
-                .ok_or("Unrecognized release checksum")?,
-        )?;
-    }
+    github::download(&plugin.repository, &plugin.tag, asset, &archive_path)?;
 
     let package = stage.path().join("package");
     fs::create_dir(&package)?;

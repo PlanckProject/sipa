@@ -1,7 +1,9 @@
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
+mod app_update;
 mod console;
 mod external_editor;
+mod github;
 mod interactive_editor;
 mod logging;
 mod plugin_catalog;
@@ -71,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log_controller,
         plugins,
     );
+    app_update::bind(&ui, runtime.handle());
     if let Some(err) = plugin_load_error {
         tracing::warn!(%err, "Could not load installed plugins");
         ui.set_status_bar_left(format!("Could not load installed plugins: {err}").into());

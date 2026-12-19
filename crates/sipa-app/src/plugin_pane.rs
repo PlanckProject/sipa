@@ -262,7 +262,7 @@ pub fn bind(
     runtime: Handle,
 ) {
     ui.set_plugins_folder(manager.plugins_dir().display().to_string().into());
-    ui.set_plugin_platform(plugin_catalog::TARGET.into());
+    ui.set_plugin_platform(crate::github::TARGET.into());
     let pane = Arc::new(Pane {
         manager,
         registry,

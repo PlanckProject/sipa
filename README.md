@@ -6,6 +6,8 @@ Sipa is a desktop client for building, saving, and sending protocol requests. St
 
 Download Sipa for your platform from the [Sipa releases](https://github.com/PlanckProject/sipa/releases). In the app, open the **+ New** dropdown and choose **Get More Plugins** to browse the [PlanckProject plugin repositories](https://github.com/search?q=org%3APlanckProject+sipa-plugin-&type=repositories). Select **Install** next to a release for your platform, then use **+ New** to create a request.
 
+When a newer Sipa release is available, the status bar offers an optional **Update** next to the version. Click it to install the update, then restart Sipa when ready.
+
 The **Installed** section shows each local version and offers **Update** when a newer release supports your platform. An update downloads in one click. Restart Sipa to activate it. Sipa keeps the previous version available until the new executable completes its startup handshake.
 
 ### Install offline

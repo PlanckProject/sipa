@@ -274,6 +274,8 @@ export component AppWindow inherits Window {
     in-out property <string> status-bar-left: "Ready";
     in-out property <string> status-bar-center: "";
     in-out property <string> status-bar-right: "";
+    in-out property <string> app-update-label: "";
+    in-out property <bool> app-update-enabled: false;
 
     // ── Preferences Modal ──────────────────────────────────────────────
     in-out property <bool> preferences-open: false;
@@ -307,6 +309,7 @@ export component AppWindow inherits Window {
     callback new-tab-for-plugin(int);
     callback show-plugin-catalog();
     callback refresh-plugin-catalog();
+    callback install-app-update();
     callback install-catalog-plugin(string);
     callback copy-plugin-location(bool);
     callback plugin-registered();
@@ -1693,6 +1696,46 @@ export component AppWindow inherits Window {
                         font-size: 12px;
                         color: root.theme-text-muted;
                         vertical-alignment: center;
+                    }
+
+                    if root.app-update-label != "": Rectangle {
+                        height: 18px;
+                        border-radius: 4px;
+                        background: update-click.has-hover || update-keys.has-focus ? root.theme-card : transparent;
+                        border-width: update-keys.has-focus ? 1px : 0px;
+                        border-color: root.theme-accent;
+                        accessible-role: button;
+                        accessible-label: root.app-update-label;
+                        accessible-enabled: root.app-update-enabled;
+                        accessible-action-default => {
+                            if root.app-update-enabled { root.install-app-update(); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            Text {
+                                text: root.app-update-label;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: root.theme-surface.to-oklch().lightness > 0.65 ? #92400e : #fbbf24;
+                                vertical-alignment: center;
+                            }
+                        }
+                        update-keys := FocusScope {
+                            enabled: root.app-update-enabled;
+                            key-pressed(event) => {
+                                if event.text == Key.Return || event.text == " " {
+                                    root.install-app-update();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        update-click := TouchArea {
+                            enabled: root.app-update-enabled;
+                            mouse-cursor: pointer;
+                            clicked => { root.install-app-update(); }
+                        }
                     }
 
                     Rectangle {
