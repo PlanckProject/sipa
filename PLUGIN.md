@@ -1655,8 +1655,8 @@ or log it. Do not ship real credentials in examples, fixtures or `plugin.toml`.
 
 | Symptom | Check first |
 |---|---|
-| Plugin absent, or several plugins missing | Read the startup status. Verify the home directory, two directory levels, `plugin.toml` syntax, API integer, binary path and execute permission. One load error can interrupt the scan. |
-| Duplicate plugin ID | Look for another version directory or a different executable advertising the same runtime ID. The loader does not pick the newest release. |
+| Plugin absent | Check **+ New → Get More Plugins** and the startup status. Verify the home directory, two directory levels, `plugin.toml` syntax, API integer, binary path and execute permission. |
+| Unexpected plugin version | Sipa tries installed versions from newest to oldest until one starts. Check the package and runtime manifest versions and read the startup log for failed handshakes. |
 | Checksum mismatch | Hash the installed executable after all copying and signing. Update its matching manifest, not one in another checkout. |
 | Process starts and waits in a terminal | Expected: it needs a binary-framed handshake. Use the subprocess test, not a line of JSON piped from `echo`. |
 | Closed pipe, invalid frame, or no handshake | Check for stdout logging, missing runtime libraries, startup panics, a mismatched SDK or an oversized asset bundle. |

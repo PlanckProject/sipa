@@ -31,6 +31,12 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 portable-pty = "0.9"
 vt100 = "0.16"
 arboard = { version = "3.7", default-features = false }
+flate2 = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+semver = "1"
+tar = "0.4"
+tempfile = "3"
+ureq = { version = "3.6", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 
 [dev-dependencies]
 async-trait.workspace = true

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use sipa_kernel::{
-    CollectionKind, PluginDescriptor, PluginRegistry, SavedRequest, SessionManager, Workspace,
-    WorkspaceHistoryEntry, WorkspaceManager,
+    CollectionKind, PluginDescriptor, PluginManager, PluginRegistry, SavedRequest, SessionManager,
+    Workspace, WorkspaceHistoryEntry, WorkspaceManager,
 };
 use sipa_plugin_sdk::{
     OperationKind, Payload, PluginCategory, PluginRequest, StreamCommand, StreamEvent,
@@ -396,6 +396,24 @@ pub fn ensure_default_workspace(workspaces: &WorkspaceManager) -> Workspace {
         .expect("default workspace must exist")
 }
 
+fn ordered_plugins(registry: &PluginRegistry) -> Vec<PluginDescriptor> {
+    let mut descriptors = registry.list();
+    let order = |plugin: &PluginDescriptor| {
+        plugin
+            .ui_definition
+            .interactive_editor
+            .as_ref()
+            .map_or(u8::MAX, |editor| editor.display_order)
+    };
+    descriptors.sort_by(|a, b| {
+        order(a)
+            .cmp(&order(b))
+            .then(a.manifest.name.cmp(&b.manifest.name))
+            .then(a.manifest.id.cmp(&b.manifest.id))
+    });
+    descriptors
+}
+
 /// Binds the 5-section Slint [`AppWindow`] to the Sipa microkernel and embedded console.
 pub fn bind_ui(
     ui: &AppWindow,
@@ -404,13 +422,9 @@ pub fn bind_ui(
     workspaces: Arc<WorkspaceManager>,
     runtime: Arc<Runtime>,
     log_controller: LogController,
+    plugins: PluginManager,
 ) {
-    let mut descriptors = registry.list();
-    let order = |plugin: &PluginDescriptor| plugin.ui_definition.interactive_editor
-        .as_ref().map_or(u8::MAX, |editor| editor.display_order);
-    descriptors.sort_by(|a, b| order(a).cmp(&order(b))
-        .then(a.manifest.name.cmp(&b.manifest.name))
-        .then(a.manifest.id.cmp(&b.manifest.id)));
+    let descriptors = ordered_plugins(&registry);
     let loaded_prefs = UserPreferences::load_from(&UserPreferences::default_path());
     let initial_theme = GlobalTheme::parse(&loaded_prefs.theme_mode);
 
@@ -486,6 +500,29 @@ pub fn bind_ui(
         Arc::clone(&workspaces),
         Arc::clone(&state),
     );
+    crate::plugin_pane::bind(
+        ui,
+        plugins,
+        registry.clone(),
+        runtime.handle().clone(),
+    );
+    {
+        let ui_weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        ui.on_plugin_registered(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let mut st = state.lock().unwrap();
+            st.descriptors = ordered_plugins(&st.registry);
+            sync_plugins_to_ui(&ui, &st);
+            sync_workspace_to_ui(&ui, &workspaces, &st);
+            ui.set_status_bar_center(
+                format!("{} · {} plugins", st.workspace_snapshot.name, st.descriptors.len()).into(),
+            );
+        });
+    }
 
     // ── Custom Frameless Window Controls ──────────────────────────────
     {

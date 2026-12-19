@@ -4,6 +4,8 @@ mod console;
 mod external_editor;
 mod interactive_editor;
 mod logging;
+mod plugin_catalog;
+mod plugin_pane;
 mod preferences;
 #[cfg(feature = "profiling")]
 mod profile_report;
@@ -60,7 +62,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     #[cfg(not(feature = "profiling"))]
     ui.set_profile_status("HTML reports require a build with --features profiling".into());
-    ui_bridge::bind_ui(&ui, registry, sessions, workspaces, runtime.clone(), log_controller);
+    ui_bridge::bind_ui(
+        &ui,
+        registry,
+        sessions,
+        workspaces,
+        runtime.clone(),
+        log_controller,
+        plugins,
+    );
     if let Some(err) = plugin_load_error {
         tracing::warn!(%err, "Could not load installed plugins");
         ui.set_status_bar_left(format!("Could not load installed plugins: {err}").into());

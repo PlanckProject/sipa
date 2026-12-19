@@ -2,6 +2,8 @@ import { ResponseContent, UiBodyLine, UiResponseField } from "response.slint";
 export { UiBodyLine, UiResponseField }
 import { Palette, ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
 import { PreferencesModal } from "preferences.slint";
+import { PluginCatalog, UiCatalogRow } from "plugins.slint";
+export { UiCatalogRow }
 
 
 export struct UiPluginItem {
@@ -165,6 +167,14 @@ export component AppWindow inherits Window {
 
     // ── Registered Plugins ─────────────────────────────────────────────
     in-out property <[UiPluginItem]> plugins: [];
+    in-out property <bool> plugin-catalog-open: false;
+    in-out property <bool> plugin-manual-install-visible: false;
+    in-out property <bool> plugin-catalog-busy: false;
+    in-out property <string> plugin-catalog-status;
+    in-out property <string> plugins-folder;
+    in-out property <string> plugin-platform;
+    in-out property <[UiCatalogRow]> installed-plugin-rows;
+    in-out property <[UiCatalogRow]> available-plugin-rows;
 
     // ── Section 1: Top Request Tabs ────────────────────────────────────
     in-out property <[UiRequestTab]> tabs: [];
@@ -295,6 +305,11 @@ export component AppWindow inherits Window {
     callback select-tab(int);
     callback close-tab(int);
     callback new-tab-for-plugin(int);
+    callback show-plugin-catalog();
+    callback refresh-plugin-catalog();
+    callback install-catalog-plugin(string);
+    callback copy-plugin-location(bool);
+    callback plugin-registered();
 
     callback select-workspace-by-id(string);
     callback toggle-workspace-node(string);
@@ -581,12 +596,13 @@ export component AppWindow inherits Window {
                     cross-axis-alignment: center;
 
                     // "+ New" trigger
-                    Rectangle {
-                        height: 28px;
+                    new-button := Rectangle {
+                        height: 32px;
                         border-radius: 6px;
                         border-width: 1px;
                         border-color: root.new-menu-open ? root.theme-accent : root.theme-border;
-                        background: root.new-menu-open ? root.theme-card : (new-btn-ta.has-hover ? root.theme-card : root.theme-surface);
+                        background: root.new-menu-open || new-btn-ta.has-hover || new-menu-ta.has-hover
+                            ? root.theme-card : root.theme-surface;
                         animate background { duration: 120ms; }
 
                         new-btn-ta := TouchArea {
@@ -621,11 +637,21 @@ export component AppWindow inherits Window {
                                 color: root.theme-text;
                                 vertical-alignment: center;
                             }
-                            if root.workspace-single-plugin-index < 0: Image {
-                                width: 14px;
-                                height: 14px;
-                                source: @image-url("icons/chevron-down.svg");
-                                colorize: root.theme-text-muted;
+                            Rectangle {
+                                width: 20px;
+                                height: new-button.height;
+                                Image {
+                                    width: 14px;
+                                    height: 14px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    source: @image-url("icons/chevron-down.svg");
+                                    colorize: root.theme-text-muted;
+                                }
+                                new-menu-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.new-menu-open = !root.new-menu-open; }
+                                }
                             }
                         }
                     }
@@ -2265,7 +2291,8 @@ export component AppWindow inherits Window {
                 spacing: 2px;
 
                 for plugin[pidx] in root.plugins: Rectangle {
-                    height: 32px;
+                    visible: root.workspace-single-plugin-index < 0 || pidx == root.workspace-single-plugin-index;
+                    height: self.visible ? 32px : 0px;
                     border-radius: 5px;
                     background: item-ta.has-hover ? root.theme-card : transparent;
 
@@ -2319,7 +2346,6 @@ export component AppWindow inherits Window {
                     background: root.theme-border;
                 }
 
-                // Placeholder entry for future downloadable plugins link
                 Rectangle {
                     height: 32px;
                     border-radius: 5px;
@@ -2327,7 +2353,10 @@ export component AppWindow inherits Window {
 
                     more-item-ta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.new-menu-open = false; }
+                        clicked => {
+                            root.new-menu-open = false;
+                            root.show-plugin-catalog();
+                        }
                     }
 
                     HorizontalLayout {
@@ -2355,6 +2384,27 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.plugin-catalog-open: PluginCatalog {
+        width: 100%;
+        height: 100%;
+        installed: root.installed-plugin-rows;
+        available: root.available-plugin-rows;
+        manual-install-visible: root.plugin-manual-install-visible;
+        busy: root.plugin-catalog-busy;
+        status: root.plugin-catalog-status;
+        plugin-folder: root.plugins-folder;
+        platform: root.plugin-platform;
+        surface: root.theme-surface;
+        card: root.theme-card;
+        border: root.theme-border;
+        foreground: root.theme-text;
+        muted: root.theme-text-muted;
+        refresh => { root.refresh-plugin-catalog(); }
+        install(id) => { root.install-catalog-plugin(id); }
+        copy-location(folder) => { root.copy-plugin-location(folder); }
+        close => { root.plugin-catalog-open = false; }
     }
 
     if !root.maximized: Rectangle {

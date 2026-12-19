@@ -3,10 +3,15 @@ use std::path::PathBuf;
 
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    println!(
+        "cargo:rustc-env=SIPA_TARGET={}",
+        std::env::var("TARGET").unwrap()
+    );
     println!("cargo:rerun-if-changed=ui/app.slint");
     println!("cargo:rerun-if-changed=ui/slint-project.json");
     println!("cargo:rerun-if-changed=ui/response.slint");
     println!("cargo:rerun-if-changed=ui/preferences.slint");
+    println!("cargo:rerun-if-changed=ui/plugins.slint");
     println!("cargo:rerun-if-changed=ui/controls.slint");
     println!("cargo:rerun-if-changed=ui/icons");
     println!("cargo:rerun-if-changed=ui/icons/sipa.svg");

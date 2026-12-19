@@ -99,6 +99,7 @@ fn visual_request_editors_render_and_external_editor_handles_pointer_input() {
         workspaces.clone(),
         Arc::new(tokio::runtime::Runtime::new().unwrap()),
         LogController::init_global(),
+        sipa_kernel::PluginManager::new("unused-visual-test-plugins"),
     );
     ui.show().unwrap();
     window.set_size(PhysicalSize::new(WIDTH as u32, HEIGHT as u32));

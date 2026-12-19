@@ -1,0 +1,166 @@
+import { Button, ScrollView } from "std-widgets.slint";
+
+export struct UiCatalogRow {
+    id: string,
+    title: string,
+    detail: string,
+    action: string,
+}
+
+component CatalogRow inherits Rectangle {
+    in property <UiCatalogRow> item;
+    in property <bool> busy;
+    in property <color> foreground;
+    in property <color> muted;
+    callback install(string);
+    min-height: 48px;
+    border-radius: 6px;
+
+    HorizontalLayout {
+        spacing: 12px;
+        padding: 8px;
+        cross-axis-alignment: center;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: root.item.title; font-weight: 600; color: root.foreground; overflow: elide; }
+            Text { text: root.item.detail; font-size: 12px; color: root.muted; overflow: elide; }
+        }
+        if root.item.action != "": Button {
+            text: root.item.action;
+            enabled: !root.busy;
+            clicked => { root.install(root.item.id); }
+        }
+    }
+}
+
+export component PluginCatalog inherits Rectangle {
+    in property <[UiCatalogRow]> installed;
+    in property <[UiCatalogRow]> available;
+    in property <bool> manual-install-visible;
+    in property <bool> busy;
+    in property <string> status;
+    in property <string> plugin-folder;
+    in property <string> platform;
+    in property <color> surface;
+    in property <color> card;
+    in property <color> border;
+    in property <color> foreground;
+    in property <color> muted;
+    callback refresh();
+    callback install(string);
+    callback copy-location(bool);
+    callback close();
+    background: #00000088;
+
+    TouchArea { clicked => { root.close(); } }
+
+    Rectangle {
+        width: min(680px, parent.width - 48px);
+        height: min(560px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: root.surface;
+        border-color: root.border;
+        border-width: 1px;
+        border-radius: 12px;
+        clip: true;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Add Plugins";
+                    color: root.foreground;
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+                Button {
+                    text: root.manual-install-visible ? "Try Again" : "Refresh";
+                    enabled: !root.busy;
+                    clicked => { root.refresh(); }
+                }
+                Button {
+                    text: "Close";
+                    clicked => { root.close(); }
+                }
+            }
+
+            if root.status != "": Text {
+                text: root.status;
+                font-size: 12px;
+                color: root.muted;
+                wrap: word-wrap;
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 8px;
+
+                    Text { text: "Installed"; font-weight: 600; color: root.foreground; }
+                    if root.installed.length == 0: Text {
+                        text: "No plugins installed.";
+                        color: root.muted;
+                    }
+                    for plugin in root.installed: CatalogRow {
+                        item: plugin;
+                        busy: root.busy;
+                        foreground: root.foreground;
+                        muted: root.muted;
+                        background: root.card;
+                        install(id) => { root.install(id); }
+                    }
+
+                    Text { text: "Available"; font-weight: 600; color: root.foreground; }
+                    if !root.manual-install-visible && !root.busy && root.available.length == 0 && root.status == "": Text {
+                        text: "No additional plugins found.";
+                        color: root.muted;
+                    }
+                    for plugin in root.available: CatalogRow {
+                        item: plugin;
+                        busy: root.busy;
+                        foreground: root.foreground;
+                        muted: root.muted;
+                        background: root.card;
+                        install(id) => { root.install(id); }
+                    }
+
+                    if root.manual-install-visible: VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Install manually"; font-weight: 600; color: root.foreground; }
+                        Text {
+                            text: "Open a plugin's Releases page on GitHub and download the .tar.gz ending in " + root.platform + ".tar.gz.";
+                            color: root.muted;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "Extract it into the folder below. Keep the sipa.<plugin>/<version> folders, plugin.toml, and executable together. To update, close Sipa, extract the new version, and move the old version out of this folder. Then start Sipa.";
+                            color: root.muted;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.plugin-folder;
+                            color: root.foreground;
+                            wrap: char-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            Button { text: "Copy GitHub Link"; clicked => { root.copy-location(false); } }
+                            Button { text: "Copy Plugin Folder"; clicked => { root.copy-location(true); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
