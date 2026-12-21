@@ -50,6 +50,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = Arc::new(tokio::runtime::Runtime::new()?);
     let (registry, sessions) = init_kernel();
     let plugins = PluginManager::new(sipa_home().join("plugins"));
+    if let Some(bundled_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            let resolved = exe.canonicalize().unwrap_or(exe);
+            resolved.parent().map(|dir| dir.join("plugins"))
+        })
+        && let Err(err) = plugin_catalog::install_bundled_plugins(&bundled_dir, &plugins)
+    {
+        tracing::warn!(%err, "Could not install bundled plugins");
+    }
     let plugin_load_error = runtime.block_on(plugins.load_all_into(&registry)).err();
     let workspaces = Arc::new(
         WorkspaceManager::with_storage_dir(ws_dir)

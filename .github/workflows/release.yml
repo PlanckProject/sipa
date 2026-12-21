@@ -106,6 +106,7 @@ jobs:
       - name: Build and package Sipa
         env:
           RELEASE_TARGET: ${{ matrix.target }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           tar -xf prepared/source.tar
           version=$(<prepared/version)
@@ -114,11 +115,68 @@ jobs:
           cd sipa
           cargo +"$rust_version" build --release --locked --bin sipa-app --target "$RELEASE_TARGET"
           binary=sipa-app
+          plugin_binary=sipa-plugin-http
           if [[ $RUNNER_OS == Windows ]]; then
             binary+=.exe
+            plugin_binary+=.exe
           fi
-          mkdir ../dist package
+          mkdir -p ../dist package/plugins
           cp -p "target/$RELEASE_TARGET/release/$binary" LICENSE package/
+
+          api_version=$(awk '{ sub(/\r$/, "") } /^pub const KERNEL_API_VERSION: u32 = [0-9]+;$/ { sub(/;$/, "", $NF); print $NF }' \
+            crates/sipa-plugin-sdk/src/manifest.rs)
+          if [[ ! $api_version =~ ^[0-9]+$ ]]; then
+            echo "Could not read Sipa KERNEL_API_VERSION" >&2
+            exit 1
+          fi
+          release_json=$(curl --fail --silent --show-error --retry 3 \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/PlanckProject/sipa-plugin-http/releases/latest")
+          http_tag=$(jq --exit-status --raw-output '.tag_name' <<< "$release_json" | tr -d '\r')
+          http_version="${http_tag#v}"
+          http_asset="sipa-plugin-http-${http_tag}-${RELEASE_TARGET}.tar.gz"
+          http_url=$(jq --exit-status --raw-output --arg name "$http_asset" \
+            '.assets[] | select(.name == $name) | .browser_download_url' <<< "$release_json" | tr -d '\r')
+          http_digest=$(jq --raw-output --arg name "$http_asset" \
+            '.assets[] | select(.name == $name) | .digest // empty' <<< "$release_json" | tr -d '\r')
+
+          curl --fail --silent --show-error --location --retry 3 \
+            -o "../$http_asset" "$http_url"
+          if [[ -n $http_digest ]]; then
+            expected_archive_sha=$(printf '%s' "${http_digest#sha256:}" | tr '[:upper:]' '[:lower:]')
+            if command -v sha256sum >/dev/null; then
+              actual_archive_sha=$(sha256sum "../$http_asset" | awk '{ print $1 }' | tr '[:upper:]' '[:lower:]')
+            else
+              actual_archive_sha=$(shasum -a 256 "../$http_asset" | awk '{ print $1 }' | tr '[:upper:]' '[:lower:]')
+            fi
+            if [[ $actual_archive_sha != "$expected_archive_sha" ]]; then
+              echo "Checksum mismatch for $http_asset" >&2
+              exit 1
+            fi
+          fi
+          tar -xzf "../$http_asset" -C package/plugins
+          bundled_dir="package/plugins/sipa.http/$http_version"
+          if [[ ! -f "$bundled_dir/plugin.toml" || ! -f "$bundled_dir/LICENSE" || ! -f "$bundled_dir/$plugin_binary" ]]; then
+            echo "Bundled sipa-plugin-http package is incomplete at $bundled_dir" >&2
+            exit 1
+          fi
+          bundled_api=$(awk -F' *= *' '{ sub(/\r$/, "") } $1 == "kernel_api_version" { print $2 }' "$bundled_dir/plugin.toml")
+          if [[ $bundled_api != "$api_version" ]]; then
+            echo "Bundled sipa-plugin-http requires kernel API $bundled_api, expected $api_version" >&2
+            exit 1
+          fi
+          bundled_sha=$(awk -F' *= *' '{ sub(/\r$/, "") } $1 == "sha256" { gsub(/"/, "", $2); print $2 }' "$bundled_dir/plugin.toml" | tr '[:upper:]' '[:lower:]')
+          if command -v sha256sum >/dev/null; then
+            actual_bin_sha=$(sha256sum "$bundled_dir/$plugin_binary" | awk '{ print $1 }' | tr '[:upper:]' '[:lower:]')
+          else
+            actual_bin_sha=$(shasum -a 256 "$bundled_dir/$plugin_binary" | awk '{ print $1 }' | tr '[:upper:]' '[:lower:]')
+          fi
+          if [[ -z $bundled_sha || $actual_bin_sha != "$bundled_sha" ]]; then
+            echo "Bundled sipa-plugin-http binary checksum mismatch" >&2
+            exit 1
+          fi
+
           tar -czf "../dist/sipa-app-v$version-$RELEASE_TARGET.tar.gz" -C package .
 
       - uses: actions/upload-artifact@v7

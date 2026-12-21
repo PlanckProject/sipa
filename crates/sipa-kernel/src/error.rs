@@ -31,10 +31,9 @@ pub enum KernelError {
         collection_id: Uuid,
         request_id: Uuid,
     },
-    PluginMismatch {
-        collection_id: Uuid,
-        expected_plugin: String,
-        actual_plugin: String,
+    EnvironmentNotFound {
+        workspace_id: Uuid,
+        environment_id: Uuid,
     },
     Plugin(PluginError),
     Io(std::io::Error),
@@ -80,13 +79,12 @@ impl fmt::Display for KernelError {
                 f,
                 "request '{request_id}' not found in collection '{collection_id}' of workspace '{workspace_id}'"
             ),
-            Self::PluginMismatch {
-                collection_id,
-                expected_plugin,
-                actual_plugin,
+            Self::EnvironmentNotFound {
+                workspace_id,
+                environment_id,
             } => write!(
                 f,
-                "collection '{collection_id}' only accepts plugin '{expected_plugin}', got '{actual_plugin}'"
+                "environment '{environment_id}' not found in workspace '{workspace_id}'"
             ),
             Self::Plugin(err) => write!(f, "plugin error: {err}"),
             Self::Io(err) => write!(f, "I/O error: {err}"),

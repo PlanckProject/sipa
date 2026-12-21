@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -38,23 +40,11 @@ fn factory(
     definition: &PluginUiDefinition,
     request: &PluginRequest,
 ) -> Result<ComponentFactory, String> {
-    let name = definition.component_name();
-    let compiled = futures_lite::future::block_on(Compiler::default().build_from_source(
-        definition.slint_source().to_owned(),
+    let component = crate::interactive_editor::compile_editor(
+        Compiler::default(),
+        definition,
         PathBuf::from("plugin-editor.slint"),
-    ));
-    let component = compiled.component(name).ok_or_else(|| {
-        let diagnostics = compiled
-            .diagnostics()
-            .map(|diagnostic| diagnostic.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if diagnostics.is_empty() {
-            format!("Plugin editor {name} was not exported.")
-        } else {
-            diagnostics
-        }
-    })?;
+    )?;
     let initial: SharedString = serde_json::to_string(request)
         .map_err(|err| err.to_string())?
         .into();
@@ -72,6 +62,8 @@ fn factory(
         };
         let change_ui = ui.as_weak();
         let change_tab = tab_id.clone();
+        let last_focus_rev = Rc::new(Cell::new(0));
+        crate::interactive_editor::bind_editor_theme(&ui, &editor, &last_focus_rev);
         // These optional callbacks let plugin-owned Slint views edit typed request values.
         let _ = editor.set_callback("request-value", request_value);
         let _ = editor.set_callback("with-request-value", with_request_value);
@@ -88,6 +80,16 @@ fn factory(
             );
             return None;
         }
+        let weak_editor = editor.as_weak();
+        let sync_ui = ui.as_weak();
+        let mounted_tab = tab_id.clone();
+        ui.on_sync_external_editor(move || {
+            if let (Some(ui), Some(editor)) = (sync_ui.upgrade(), weak_editor.upgrade())
+                && ui.get_external_editor_tab_id() == mounted_tab
+            {
+                crate::interactive_editor::sync_editor_theme(&ui, &editor, &last_focus_rev);
+            }
+        });
         Some(editor)
     }))
 }

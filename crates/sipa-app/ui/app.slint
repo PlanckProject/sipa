@@ -2,6 +2,9 @@ import { ResponseContent, UiBodyLine, UiResponseField } from "response.slint";
 export { UiBodyLine, UiResponseField }
 import { Palette, ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
 import { PreferencesModal } from "preferences.slint";
+import { EnvironmentsModal, UiEnvironmentItem, UiEnvironmentVariable } from "environments.slint";
+export { UiEnvironmentItem, UiEnvironmentVariable }
+import { ShortcutsModal } from "shortcuts.slint";
 import { PluginCatalog, UiCatalogRow } from "plugins.slint";
 export { UiCatalogRow }
 
@@ -168,6 +171,7 @@ export component AppWindow inherits Window {
     // ── Registered Plugins ─────────────────────────────────────────────
     in-out property <[UiPluginItem]> plugins: [];
     in-out property <bool> plugin-catalog-open: false;
+    changed plugin-catalog-open => { if !root.plugin-catalog-open { root-shortcuts.focus(); } }
     in-out property <bool> plugin-manual-install-visible: false;
     in-out property <bool> plugin-catalog-busy: false;
     in-out property <string> plugin-catalog-status;
@@ -180,6 +184,7 @@ export component AppWindow inherits Window {
     in-out property <[UiRequestTab]> tabs: [];
     in-out property <int> active-tab-index: 0;
     private property <bool> new-menu-open: false;
+    private property <bool> env-menu-open: false;
     private property <int> prev-tab-count: 0;
     changed tabs => {
         if root.tabs.length > root.prev-tab-count {
@@ -198,29 +203,85 @@ export component AppWindow inherits Window {
     in-out property <bool> sidebar-visible: true;
     in-out property <string> workspace-name: "Default Workspace";
     in-out property <int> active-workspace-index: 0;
-    in-out property <int> workspace-single-plugin-index: -1;
-    in-out property <string> workspace-single-plugin-label: "";
+    in-out property <int> workspace-default-plugin-index: -1;
+    in-out property <string> workspace-default-plugin-label: "";
     in-out property <[string]> workspace-names: [];
     in-out property <[UiWorkspaceEntry]> workspace-entries: [];
     in-out property <[UiHistoryItem]> history-items: [];
+    in-out property <string> active-env-name: "";
+    in-out property <int> env-revision: 0;
+    in-out property <int> focus-url-revision: 0;
+    in-out property <bool> new-request-picker-open: false;
+    changed new-request-picker-open => { if !root.new-request-picker-open { root-shortcuts.focus(); } }
+    private property <int> new-request-picker-index: 0;
+    in-out property <bool> save-as-open: false;
+    changed save-as-open => { if !root.save-as-open { root-shortcuts.focus(); } }
+    in-out property <string> save-as-name: "";
+    in-out property <[UiEnvironmentItem]> active-workspace-environments: [];
+    in-out property <bool> env-modal-open: false;
+    private property <bool> env-delete-confirm-open: false;
+    changed env-modal-open => {
+        if !root.env-modal-open {
+            root.env-delete-confirm-open = false;
+        }
+        root-shortcuts.focus();
+    }
+    changed env-delete-confirm-open => { if root.env-delete-confirm-open { root-shortcuts.focus(); } }
+    in-out property <string> env-modal-workspace-name: "";
+    in-out property <[UiEnvironmentItem]> env-modal-environments: [];
+    in-out property <string> env-modal-selected-id: "";
+    in-out property <string> env-modal-selected-name: "";
+    in-out property <bool> env-modal-selected-active: false;
+    in-out property <[UiEnvironmentVariable]> env-modal-variables: [];
+    in-out property <string> env-modal-status: "";
 
     // ── New Workspace & Confirmation Modal State ───────────────────────
     in-out property <bool> new-workspace-open: false;
+    changed new-workspace-open => { if !root.new-workspace-open { root-shortcuts.focus(); } }
     in-out property <string> new-workspace-name: "";
-    in-out property <string> new-workspace-mode: "Multi";
-    in-out property <int> new-workspace-plugin-index: 0;
     in-out property <bool> delete-workspace-confirm-open: false;
+    changed delete-workspace-confirm-open => { if !root.delete-workspace-confirm-open { root-shortcuts.focus(); } }
     in-out property <bool> delete-request-confirm-open: false;
+    changed delete-request-confirm-open => { if !root.delete-request-confirm-open { root-shortcuts.focus(); } }
     in-out property <string> delete-request-confirm-title: "";
     in-out property <bool> import-workspace-open: false;
+    changed import-workspace-open => { if !root.import-workspace-open { root-shortcuts.focus(); } }
     in-out property <string> import-workspace-source: "";
     in-out property <string> import-workspace-error: "";
     in-out property <bool> clear-history-confirm-open: false;
+    changed clear-history-confirm-open => { if !root.clear-history-confirm-open { root-shortcuts.focus(); } }
+    private property <bool> req-ctx-open: false;
+    private property <length> req-ctx-x: 0px;
+    private property <length> req-ctx-y: 0px;
+    private property <string> req-ctx-node-id: "";
+    private property <string> req-ctx-workspace-id: "";
+    private property <int> req-ctx-collection-index: -1;
+    private property <int> req-ctx-request-index: -1;
+    private property <string> req-ctx-request-title: "";
+    private property <string> editing-request-node-id: "";
+    private property <string> editing-request-name: "";
+    private property <string> editing-request-workspace-id: "";
+    private property <int> editing-request-collection-index: -1;
+    private property <int> editing-request-request-index: -1;
+
+    function commit-inline-rename() {
+        if root.editing-request-node-id != "" {
+            root.editing-request-node-id = "";
+            root.rename-workspace-request(
+                root.editing-request-workspace-id,
+                root.editing-request-collection-index,
+                root.editing-request-request-index,
+                root.editing-request-name,
+            );
+            root-shortcuts.focus();
+        }
+    }
 
     // ── Section 3: Main Request Editor (Bring-Your-Own-UI Plugins) ─────
     in-out property <string> active-plugin-name: "";
     in-out property <string> active-plugin-badge: "";
     in-out property <string> external-editor-tab-id;
+    changed external-editor-tab-id => { root-shortcuts.focus(); }
     in-out property <component-factory> external-editor;
     in-out property <string> external-editor-error;
     in-out property <bool> has-interactive-editor;
@@ -250,6 +311,13 @@ export component AppWindow inherits Window {
 
     // ── Section 5: Embedded Console ────────────────────────────────────
     in-out property <bool> console-visible: false;
+    private property <bool> console-focused: false;
+    changed console-visible => {
+        if !root.console-visible {
+            root.console-focused = false;
+            root-shortcuts.focus();
+        }
+    }
     private property <bool> split-output: false;
 
     function select-output(console: bool, split: bool) {
@@ -279,6 +347,13 @@ export component AppWindow inherits Window {
 
     // ── Preferences Modal ──────────────────────────────────────────────
     in-out property <bool> preferences-open: false;
+    changed preferences-open => {
+        if !root.preferences-open {
+            root-shortcuts.focus();
+        }
+    }
+    in-out property <bool> shortcuts-open: false;
+    changed shortcuts-open => { root-shortcuts.focus(); }
     in-out property <string> app-version: "0.0.1";
     in-out property <string> workspaces-path: "~/.sipa/workspaces";
     in-out property <string> workspaces-status: "";
@@ -299,7 +374,11 @@ export component AppWindow inherits Window {
         Palette.color-scheme = root.pref-theme-mode == "Dark" || root.pref-theme-mode == "Midnight"
             ? ColorScheme.dark : ColorScheme.light;
     }
-    init => { root.sync-widget-theme(); }
+    forward-focus: root-shortcuts;
+    init => {
+        root.sync-widget-theme();
+        root-shortcuts.focus();
+    }
     changed pref-theme-mode => { root.sync-widget-theme(); }
     in-out property <string> pref-editor-font-size: "12px";
 
@@ -307,6 +386,7 @@ export component AppWindow inherits Window {
     callback select-tab(int);
     callback close-tab(int);
     callback new-tab-for-plugin(int);
+    callback set-workspace-default-plugin(int);
     callback show-plugin-catalog();
     callback refresh-plugin-catalog();
     callback install-app-update();
@@ -317,14 +397,32 @@ export component AppWindow inherits Window {
     callback select-workspace-by-id(string);
     callback toggle-workspace-node(string);
     callback toggle-collection-node(string);
-    callback create-workspace(string, string, int);
+    callback create-workspace(string);
     callback import-workspace(string);
     callback delete-current-workspace();
     callback open-workspace-request(string, int, int);
+    callback rename-workspace-request(string, int, int, string);
+    callback duplicate-workspace-request(string, int, int);
     callback request-delete-collection-request(string, int, int);
     callback confirm-delete-collection-request();
     callback export-collection(string, int);
+    callback open-workspace-environments(string);
+    callback switch-active-workspace-environment(string);
+    pure callback detect-env-variable(int, string) -> int;
+    pure callback detect-stream-variable(bool, string, string) -> int;
+    callback resolve-shortcut(string, bool, bool, bool, bool) -> int;
+    callback env-create(string);
+    callback env-select(string);
+    callback env-set-active(string);
+    callback env-rename(string, string);
+    callback env-delete(string);
+    callback env-add-variable();
+    callback env-edit-variable-key(int, string);
+    callback env-edit-variable-value(int, string);
+    callback env-remove-variable(int);
     callback save-current-request();
+    callback save-current-request-as(string);
+    callback duplicate-current-request();
     callback open-history-item(int);
     callback delete-history-item(int);
     callback clear-all-history();
@@ -363,6 +461,226 @@ export component AppWindow inherits Window {
     callback minimize-window();
     callback toggle-maximize-window();
     callback close-window();
+
+    if Platform.os == OperatingSystemType.macos: MenuBar {
+        Menu {
+            title: "Sipa";
+            MenuItem {
+                title: "Preferences…";
+                role: MenuItemRole.preferences;
+                activated => {
+                    if !root.preferences-open {
+                        root.toggle-preferences();
+                    }
+                }
+            }
+        }
+        Menu {
+            title: "Help";
+            MenuItem {
+                title: "Keyboard Shortcuts";
+                activated => { root.dispatch-shortcut(13, false); }
+            }
+        }
+    }
+
+    private property <bool> any-modal-open: root.preferences-open
+        || root.env-modal-open
+        || root.shortcuts-open
+        || root.new-workspace-open
+        || root.import-workspace-open
+        || root.plugin-catalog-open
+        || root.new-request-picker-open
+        || root.save-as-open
+        || root.delete-workspace-confirm-open
+        || root.delete-request-confirm-open
+        || root.clear-history-confirm-open;
+
+    function dispatch-shortcut(code: int, repeat: bool) -> EventResult {
+        if code <= 0 {
+            return reject;
+        }
+        if repeat {
+            return accept;
+        }
+        if code == 1 {
+            if !root.any-modal-open {
+                root.new-menu-open = false;
+                root.env-menu-open = false;
+                root.req-ctx-open = false;
+                root.save-current-request();
+            }
+            return accept;
+        }
+        if code == 2 {
+            if !root.any-modal-open {
+                root.env-menu-open = false;
+                root.req-ctx-open = false;
+                if root.workspace-default-plugin-index >= 0 {
+                    root.new-menu-open = false;
+                    root.new-tab-for-plugin(root.workspace-default-plugin-index);
+                } else {
+                    root.new-menu-open = !root.new-menu-open;
+                }
+            }
+            return accept;
+        }
+        if code == 3 {
+            root.toggle-sidebar();
+            return accept;
+        }
+        if code == 4 {
+            if root.any-modal-open && !root.preferences-open { return accept; }
+            root.new-menu-open = false;
+            root.env-menu-open = false;
+            root.req-ctx-open = false;
+            root.env-modal-open = false;
+            root.shortcuts-open = false;
+            root.new-request-picker-open = false;
+            root.save-as-open = false;
+            root.toggle-preferences();
+            return accept;
+        }
+        if code == 5 {
+            if !root.any-modal-open { root.toggle-console(); }
+            return accept;
+        }
+        if code == 6 {
+            if root.any-modal-open && !root.env-modal-open { return accept; }
+            root.new-menu-open = false;
+            root.env-menu-open = false;
+            root.req-ctx-open = false;
+            root.preferences-open = false;
+            root.shortcuts-open = false;
+            root.new-request-picker-open = false;
+            root.save-as-open = false;
+            if root.env-modal-open {
+                root.env-modal-open = false;
+            } else {
+                root.open-workspace-environments("");
+            }
+            return accept;
+        }
+        if code == 7 {
+            if root.console-visible && root.console-focused {
+                return reject;
+            }
+            if !root.any-modal-open {
+                root.new-menu-open = false;
+                root.env-menu-open = false;
+                root.req-ctx-open = false;
+                root.duplicate-current-request();
+            }
+            return accept;
+        }
+        if code == 8 {
+            if root.any-modal-open && !root.new-request-picker-open { return accept; }
+            root.new-menu-open = false;
+            root.env-menu-open = false;
+            root.req-ctx-open = false;
+            root.preferences-open = false;
+            root.env-modal-open = false;
+            root.shortcuts-open = false;
+            root.save-as-open = false;
+            if root.new-request-picker-open {
+                root.new-request-picker-open = false;
+            } else {
+                root.new-request-picker-index = max(0, root.workspace-default-plugin-index);
+                root.new-request-picker-open = true;
+            }
+            return accept;
+        }
+        if code == 9 {
+            if !root.any-modal-open {
+                root.new-menu-open = false;
+                root.env-menu-open = false;
+                root.req-ctx-open = false;
+                root.close-tab(root.active-tab-index);
+            }
+            return accept;
+        }
+        if code == 10 {
+            if root.console-visible && root.console-focused {
+                return reject;
+            }
+            if !root.any-modal-open {
+                root.new-menu-open = false;
+                root.env-menu-open = false;
+                root.req-ctx-open = false;
+                root.focus-url-revision += 1;
+                root.sync-external-editor();
+            }
+            return accept;
+        }
+        if code == 11 {
+            if !root.any-modal-open {
+                root.new-menu-open = false;
+                root.env-menu-open = false;
+                root.req-ctx-open = false;
+                root.execute-current();
+            }
+            return accept;
+        }
+        if code == 12 {
+            if !root.any-modal-open && root.tabs.length > 0 {
+                root.new-menu-open = false;
+                root.env-menu-open = false;
+                root.req-ctx-open = false;
+                root.save-as-name = root.active-request-name;
+                root.save-as-open = true;
+            }
+            return accept;
+        }
+        if code == 13 {
+            if root.any-modal-open && !root.shortcuts-open { return accept; }
+            root.new-menu-open = false;
+            root.env-menu-open = false;
+            root.req-ctx-open = false;
+            root.preferences-open = false;
+            root.env-modal-open = false;
+            root.new-request-picker-open = false;
+            root.save-as-open = false;
+            root.shortcuts-open = !root.shortcuts-open;
+            return accept;
+        }
+        reject
+    }
+
+    root-shortcuts := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape && root.editing-request-node-id == "" {
+                if root.req-ctx-open { root.req-ctx-open = false; return accept; }
+                if root.new-menu-open { root.new-menu-open = false; return accept; }
+                if root.env-menu-open { root.env-menu-open = false; return accept; }
+                if root.new-request-picker-open { root.new-request-picker-open = false; return accept; }
+                if root.save-as-open { root.save-as-open = false; return accept; }
+                if root.shortcuts-open { root.shortcuts-open = false; return accept; }
+                if root.preferences-open { root.preferences-open = false; return accept; }
+                if root.env-delete-confirm-open { root.env-delete-confirm-open = false; return accept; }
+                if root.env-modal-open { root.env-modal-open = false; return accept; }
+                if root.new-workspace-open { root.new-workspace-open = false; return accept; }
+                if root.import-workspace-open { root.import-workspace-open = false; return accept; }
+                if root.plugin-catalog-open { root.plugin-catalog-open = false; return accept; }
+                if root.delete-workspace-confirm-open { root.delete-workspace-confirm-open = false; return accept; }
+                if root.delete-request-confirm-open { root.delete-request-confirm-open = false; return accept; }
+                if root.clear-history-confirm-open { root.clear-history-confirm-open = false; return accept; }
+                return reject;
+            }
+            root.dispatch-shortcut(
+                root.resolve-shortcut(
+                    event.text,
+                    event.modifiers.control,
+                    event.modifiers.alt,
+                    event.modifiers.shift,
+                    event.modifiers.meta,
+                ),
+                event.repeat,
+            )
+        }
 
     VerticalLayout {
         // ══════════════════════════════════════════════════════════════
@@ -591,29 +909,29 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Right-side controls: + New | _ (Minimize) | Maximize/Restore | Close
+                // Right-side controls: + <Default> | Plugins v | Environments v | _ (Minimize) | Maximize/Restore | Close
                 right-controls := HorizontalLayout {
                     width: self.preferred-width;
                     spacing: 0px;
                     alignment: end;
                     cross-axis-alignment: center;
 
-                    // "+ New" trigger
-                    new-button := Rectangle {
+                    // Quick-add request of workspace default type
+                    quick-new-button := Rectangle {
                         height: 32px;
                         border-radius: 6px;
                         border-width: 1px;
-                        border-color: root.new-menu-open ? root.theme-accent : root.theme-border;
-                        background: root.new-menu-open || new-btn-ta.has-hover || new-menu-ta.has-hover
-                            ? root.theme-card : root.theme-surface;
+                        border-color: quick-new-ta.has-hover ? root.theme-accent : root.theme-border;
+                        background: quick-new-ta.has-hover ? root.theme-card : root.theme-surface;
                         animate background { duration: 120ms; }
 
-                        new-btn-ta := TouchArea {
+                        quick-new-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
-                                if root.workspace-single-plugin-index >= 0 {
+                                root.env-menu-open = false;
+                                if root.workspace-default-plugin-index >= 0 {
                                     root.new-menu-open = false;
-                                    root.new-tab-for-plugin(root.workspace-single-plugin-index);
+                                    root.new-tab-for-plugin(root.workspace-default-plugin-index);
                                 } else {
                                     root.new-menu-open = !root.new-menu-open;
                                 }
@@ -622,7 +940,7 @@ export component AppWindow inherits Window {
 
                         HorizontalLayout {
                             padding-left: 9px;
-                            padding-right: 9px;
+                            padding-right: root.workspace-default-plugin-label != "" ? 10px : 9px;
                             spacing: 5px;
                             cross-axis-alignment: center;
                             Image {
@@ -631,30 +949,102 @@ export component AppWindow inherits Window {
                                 source: @image-url("icons/plus.svg");
                                 colorize: root.theme-accent;
                             }
-                            Text {
-                                text: root.workspace-single-plugin-index >= 0 && root.workspace-single-plugin-label != ""
-                                    ? "New " + root.workspace-single-plugin-label
-                                    : "New";
+                            if root.workspace-default-plugin-label != "": Text {
+                                text: root.workspace-default-plugin-label;
                                 font-size: 12px;
                                 font-weight: 600;
                                 color: root.theme-text;
                                 vertical-alignment: center;
                             }
-                            Rectangle {
-                                width: 20px;
-                                height: new-button.height;
-                                Image {
-                                    width: 14px;
-                                    height: 14px;
-                                    x: (parent.width - self.width) / 2;
-                                    y: (parent.height - self.height) / 2;
-                                    source: @image-url("icons/chevron-down.svg");
-                                    colorize: root.theme-text-muted;
-                                }
-                                new-menu-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.new-menu-open = !root.new-menu-open; }
-                                }
+                        }
+                    }
+
+                    Rectangle { width: 6px; }
+
+                    // All plugins & default selector dropdown
+                    new-button := Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: root.new-menu-open ? root.theme-accent : root.theme-border;
+                        background: root.new-menu-open || new-btn-ta.has-hover
+                            ? root.theme-card : root.theme-surface;
+                        animate background { duration: 120ms; }
+
+                        new-btn-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.env-menu-open = false;
+                                root.new-menu-open = !root.new-menu-open;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 7px;
+                            spacing: 5px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: "Plugins";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: root.theme-text;
+                                vertical-alignment: center;
+                            }
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/chevron-down.svg");
+                                colorize: root.theme-text-muted;
+                            }
+                        }
+                    }
+
+                    Rectangle { width: 6px; }
+
+                    // Active workspace environment quick switcher
+                    env-button := Rectangle {
+                        height: 32px;
+                        max-width: 180px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: root.env-menu-open ? root.theme-accent : root.theme-border;
+                        background: root.env-menu-open || env-btn-ta.has-hover
+                            ? root.theme-card : root.theme-surface;
+                        animate background { duration: 120ms; }
+
+                        env-btn-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.new-menu-open = false;
+                                root.env-menu-open = !root.env-menu-open;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 7px;
+                            spacing: 5px;
+                            cross-axis-alignment: center;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/code.svg");
+                                colorize: root.active-env-name != "" ? #22c55e : root.theme-text-muted;
+                            }
+                            Text {
+                                text: root.active-env-name != "" ? root.active-env-name : "Environments";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: root.active-env-name != "" ? root.theme-text : root.theme-text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/chevron-down.svg");
+                                colorize: root.theme-text-muted;
                             }
                         }
                     }
@@ -820,8 +1210,6 @@ export component AppWindow inherits Window {
                                         mouse-cursor: pointer;
                                         clicked => {
                                             root.new-workspace-name = "";
-                                            root.new-workspace-mode = "Multi";
-                                            root.new-workspace-plugin-index = 0;
                                             root.new-workspace-open = true;
                                         }
                                     }
@@ -873,12 +1261,41 @@ export component AppWindow inherits Window {
                                     ws-ta := TouchArea {
                                         mouse-cursor: pointer;
                                         clicked => {
+                                            if root.editing-request-node-id != "" && root.editing-request-node-id != entry.node-id {
+                                                root.commit-inline-rename();
+                                            }
                                             if entry.kind == 0 {
                                                 root.select-workspace-by-id(entry.node-id);
                                             } else if entry.kind == 1 {
                                                 root.toggle-collection-node(entry.node-id);
-                                            } else {
+                                            } else if root.editing-request-node-id != entry.node-id {
                                                 root.open-workspace-request(entry.workspace-id, entry.collection-index, entry.request-index);
+                                            }
+                                        }
+                                        pointer-event(event) => {
+                                            if entry.kind == 2
+                                                && event.kind == PointerEventKind.down
+                                                && event.button == PointerEventButton.right
+                                            {
+                                                if root.editing-request-node-id != "" {
+                                                    root.commit-inline-rename();
+                                                }
+                                                root.req-ctx-node-id = entry.node-id;
+                                                root.req-ctx-workspace-id = entry.workspace-id;
+                                                root.req-ctx-collection-index = entry.collection-index;
+                                                root.req-ctx-request-index = entry.request-index;
+                                                root.req-ctx-request-title = entry.title;
+                                                root.req-ctx-x = clamp(
+                                                    self.absolute-position.x + self.mouse-x,
+                                                    8px,
+                                                    max(8px, root.width - 160px),
+                                                );
+                                                root.req-ctx-y = clamp(
+                                                    self.absolute-position.y + self.mouse-y,
+                                                    8px,
+                                                    max(8px, root.height - 128px),
+                                                );
+                                                root.req-ctx-open = true;
                                             }
                                         }
                                     }
@@ -983,13 +1400,58 @@ export component AppWindow inherits Window {
                                             vertical-alignment: center;
                                         }
 
-                                        if entry.kind == 2: Text {
+                                        if entry.kind == 2 && root.editing-request-node-id != entry.node-id: Text {
                                             horizontal-stretch: 1;
                                             text: entry.title;
                                             font-size: 12px;
                                             color: root.theme-text;
                                             vertical-alignment: center;
                                             overflow: elide;
+                                        }
+
+                                        if entry.kind == 2 && root.editing-request-node-id == entry.node-id: Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 24px;
+                                            cross-axis-self-alignment: center;
+                                            border-radius: 4px;
+                                            border-width: 1px;
+                                            border-color: root.theme-accent;
+                                            background: root.theme-surface;
+                                            clip: true;
+
+                                            rename-scope := FocusScope {
+                                                key-pressed(event) => {
+                                                    if event.text == Key.Escape {
+                                                        root.editing-request-node-id = "";
+                                                        root-shortcuts.focus();
+                                                        return accept;
+                                                    }
+                                                    reject
+                                                }
+
+                                                rename-input := TextInput {
+                                                    x: 6px;
+                                                    width: parent.width - 12px;
+                                                    height: parent.height;
+                                                    text <=> root.editing-request-name;
+                                                    font-size: 12px;
+                                                    color: root.theme-text;
+                                                    selection-background-color: root.theme-accent;
+                                                    selection-foreground-color: root.on-accent;
+                                                    single-line: true;
+                                                    vertical-alignment: center;
+                                                    init => {
+                                                        self.focus();
+                                                        self.select-all();
+                                                    }
+                                                    accepted => { root.commit-inline-rename(); }
+                                                    changed has-focus => {
+                                                        if !self.has-focus && root.editing-request-node-id == entry.node-id {
+                                                            root.commit-inline-rename();
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
 
                                         Rectangle {
@@ -1433,14 +1895,47 @@ export component AppWindow inherits Window {
                                 if root.stream-connected: HorizontalLayout {
                                     spacing: 8px;
                                     cross-axis-alignment: center;
-                                    LineEdit {
+                                    Rectangle {
                                         horizontal-stretch: 1;
                                         height: 32px;
-                                        text <=> root.stream-draft;
-                                        placeholder-text: "Send message (text or JSON) on active stream...";
-                                        accepted(val) => {
-                                            root.send-stream-message(val);
-                                            root.stream-draft = "";
+                                        border-radius: 5px;
+                                        border-width: 1px;
+                                        border-color: stream-in.has-focus ? root.theme-accent : root.theme-border;
+                                        background: root.theme-surface-alt;
+                                        clip: true;
+
+                                        private property <int> var-state: root.detect-stream-variable(root.stream-connected, root.external-editor-tab-id, root.stream-draft);
+                                        private property <bool> is-dark: root.pref-theme-mode == "Dark" || root.pref-theme-mode == "Midnight";
+
+                                        if root.stream-draft == "": Text {
+                                            x: 10px;
+                                            width: parent.width - 20px;
+                                            height: parent.height;
+                                            text: "Send message (text or JSON) on active stream...";
+                                            font-size: 12px;
+                                            color: root.theme-text-muted;
+                                            opacity: 0.65;
+                                            vertical-alignment: center;
+                                        }
+                                        stream-in := TextInput {
+                                            x: 10px;
+                                            width: parent.width - 20px;
+                                            height: parent.height;
+                                            text <=> root.stream-draft;
+                                            font-size: 12px;
+                                            color: parent.var-state == 1
+                                                ? (parent.is-dark ? #34d399 : #059669)
+                                                : parent.var-state == 2
+                                                    ? (parent.is-dark ? #f59e0b : #d97706)
+                                                    : root.theme-text;
+                                            selection-background-color: root.theme-accent;
+                                            selection-foreground-color: root.on-accent;
+                                            single-line: true;
+                                            vertical-alignment: center;
+                                            accepted => {
+                                                root.send-stream-message(root.stream-draft);
+                                                root.stream-draft = "";
+                                            }
                                         }
                                     }
                                     SolidButton {
@@ -1476,22 +1971,24 @@ export component AppWindow inherits Window {
                                     border-color: terminal-scope.has-focus || terminal-input.has-focus ? root.theme-accent : root.theme-border;
                                     clip: true;
 
-                                    // Measure exact Consolas 13px cell metrics on the current DPI/OS.
+                                    private property <string> terminal-font: Platform.os == OperatingSystemType.macos ? "Menlo" : "Consolas";
+
+                                    // Measure cells using the same font as the console text.
                                     measure-one := Text {
                                         visible: false;
-                                        font-family: "Consolas";
+                                        font-family: terminal-box.terminal-font;
                                         font-size: 13px;
                                         text: "M";
                                     }
                                     measure-two := Text {
                                         visible: false;
-                                        font-family: "Consolas";
+                                        font-family: terminal-box.terminal-font;
                                         font-size: 13px;
                                         text: "M\nM";
                                     }
                                     measure-ten := Text {
                                         visible: false;
-                                        font-family: "Consolas";
+                                        font-family: terminal-box.terminal-font;
                                         font-size: 13px;
                                         text: "MMMMMMMMMM";
                                     }
@@ -1505,6 +2002,9 @@ export component AppWindow inherits Window {
                                         width: 100%;
                                         height: 100%;
                                         init => { terminal-input.focus(); }
+                                        changed has-focus => {
+                                            root.console-focused = terminal-scope.has-focus || terminal-input.has-focus;
+                                        }
 
                                         capture-key-pressed(event) => {
                                             if event.modifiers.control && event.text.to-lowercase() == "v" {
@@ -1558,7 +2058,7 @@ export component AppWindow inherits Window {
                                                 x: terminal-box.pad-x;
                                                 y: terminal-box.pad-y;
                                                 text: root.available-shells.length == 0 ? "No shell available" : "Starting shell…";
-                                                font-family: "Consolas";
+                                                font-family: terminal-box.terminal-font;
                                                 font-size: 13px;
                                                 color: root.theme-text-muted;
                                             }
@@ -1574,6 +2074,9 @@ export component AppWindow inherits Window {
                                             }
 
                                             terminal-input := TextInput {
+                                                changed has-focus => {
+                                                    root.console-focused = terminal-scope.has-focus || terminal-input.has-focus;
+                                                }
                                                 x: terminal-box.pad-x;
                                                 y: terminal-box.pad-y;
                                                 width: max(terminal-scroll.visible-width - terminal-box.pad-x * 2, self.preferred-width);
@@ -1582,7 +2085,7 @@ export component AppWindow inherits Window {
                                                 single-line: false;
                                                 wrap: no-wrap;
                                                 text: root.console-output;
-                                                font-family: "Consolas";
+                                                font-family: terminal-box.terminal-font;
                                                 font-size: 13px;
                                                 color: root.theme-text;
                                                 selection-background-color: root.theme-accent.transparentize(60%);
@@ -1743,6 +2246,25 @@ export component AppWindow inherits Window {
                         width: 24px;
                         height: 18px;
                         border-radius: 4px;
+                        background: root.shortcuts-open ? root.theme-accent : (kbd-ta.has-hover ? root.theme-card : transparent);
+                        kbd-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.shortcuts-open = !root.shortcuts-open; }
+                        }
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/keyboard.svg");
+                            colorize: root.shortcuts-open ? root.on-accent : root.theme-text-muted;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 18px;
+                        border-radius: 4px;
                         background: root.preferences-open ? root.theme-accent : (gear-ta.has-hover ? root.theme-card : transparent);
                         gear-ta := TouchArea {
                             mouse-cursor: pointer;
@@ -1760,6 +2282,424 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // WORKSPACE ENVIRONMENTS MODAL
+    // ══════════════════════════════════════════════════════════════════
+    if root.env-modal-open: EnvironmentsModal {
+        delete-confirm-open <=> root.env-delete-confirm-open;
+        width: 100%;
+        height: 100%;
+        workspace-name: root.env-modal-workspace-name;
+        environments: root.env-modal-environments;
+        selected-env-id: root.env-modal-selected-id;
+        selected-env-name <=> root.env-modal-selected-name;
+        selected-env-active: root.env-modal-selected-active;
+        variables: root.env-modal-variables;
+        status: root.env-modal-status;
+        theme-surface: root.theme-surface;
+        theme-surface-alt: root.theme-surface-alt;
+        theme-card: root.theme-card;
+        theme-border: root.theme-border;
+        theme-text: root.theme-text;
+        theme-text-muted: root.theme-text-muted;
+        theme-accent: root.theme-accent;
+        theme-accent-bg: root.theme-accent-bg;
+        close-requested => { root.env-modal-open = false; }
+        create-environment(name) => { root.env-create(name); }
+        select-environment(id) => { root.env-select(id); }
+        set-active-environment(id) => { root.env-set-active(id); }
+        rename-environment(id, name) => { root.env-rename(id, name); }
+        delete-environment(id) => { root.env-delete(id); }
+        add-variable => { root.env-add-variable(); }
+        edit-variable-key(idx, val) => { root.env-edit-variable-key(idx, val); }
+        edit-variable-value(idx, val) => { root.env-edit-variable-value(idx, val); }
+        remove-variable(idx) => { root.env-remove-variable(idx); }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // NEW REQUEST PLUGIN PICKER MODAL (Ctrl+Alt+N / Cmd+Opt+N)
+    // ══════════════════════════════════════════════════════════════════
+    if root.new-request-picker-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.new-request-picker-open = false; }
+        }
+
+        Rectangle {
+            width: min(440px, parent.width - 48px);
+            height: picker-layout.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: root.theme-surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: root.theme-border;
+            clip: true;
+
+            TouchArea { }
+
+            picker-scope := FocusScope {
+                function reveal-selection() {
+                    let top = 10px + root.new-request-picker-index * 48px;
+                    let bottom = top + 44px;
+                    picker-scroll.content-y = clamp(picker-scroll.content-y,
+                        max(-top, min(0px, picker-scroll.visible-height - picker-scroll.content-height)),
+                        min(0px, picker-scroll.visible-height - bottom));
+                }
+                init => {
+                    self.focus();
+                    if root.plugins.length > 0 { self.reveal-selection(); }
+                }
+                key-pressed(event) => {
+                    if root.plugins.length > 0 {
+                        if event.text == Key.DownArrow {
+                            root.new-request-picker-index = mod(root.new-request-picker-index + 1, root.plugins.length);
+                            self.reveal-selection();
+                            return accept;
+                        }
+                        if event.text == Key.UpArrow {
+                            root.new-request-picker-index = mod(root.new-request-picker-index + root.plugins.length - 1, root.plugins.length);
+                            self.reveal-selection();
+                            return accept;
+                        }
+                        if event.text == Key.Return {
+                            root.new-tab-for-plugin(root.new-request-picker-index);
+                            root.new-request-picker-open = false;
+                            return accept;
+                        }
+                    }
+                    reject
+                }
+            }
+
+            picker-layout := VerticalLayout {
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    padding-top: 14px;
+                    padding-bottom: 12px;
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            source: @image-url("icons/plus.svg");
+                            colorize: root.theme-accent;
+                        }
+                        Text {
+                            text: "New Request";
+                            font-size: 16px;
+                            font-weight: 600;
+                            color: root.theme-text;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 6px;
+                        background: np-x.has-hover ? root.theme-card : transparent;
+                        np-x := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.new-request-picker-open = false; }
+                        }
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/close.svg");
+                            colorize: root.theme-text-muted;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: root.theme-border;
+                }
+
+                picker-scroll := ScrollView {
+                    height: min(picker-list.preferred-height, min(360px, max(48px, root.height - 144px)));
+                    content-height: picker-list.preferred-height;
+                    picker-list := VerticalLayout {
+                        padding: 10px;
+                        spacing: 4px;
+
+                        if root.plugins.length == 0: Text {
+                            text: "No plugins installed yet.";
+                            font-size: 12px;
+                            color: root.theme-text-muted;
+                            horizontal-alignment: center;
+                        }
+
+                        for plugin[pidx] in root.plugins: Rectangle {
+                            height: 44px;
+                            border-radius: 6px;
+                            background: pidx == root.new-request-picker-index
+                                ? root.theme-accent-bg
+                                : (pick-ta.has-hover ? root.theme-card : transparent);
+                            border-width: pidx == root.new-request-picker-index ? 1px : 0px;
+                            border-color: root.theme-accent;
+
+                            pick-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.new-tab-for-plugin(pidx);
+                                    root.new-request-picker-open = false;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+
+                                Rectangle {
+                                    width: 42px;
+                                    height: 22px;
+                                    border-radius: 4px;
+                                    background: plugin.accent-color.transparentize(85%);
+                                    border-width: 1px;
+                                    border-color: plugin.accent-color.transparentize(50%);
+                                    Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: plugin.category;
+                                        font-size: 9px;
+                                        font-weight: 800;
+                                        color: plugin.accent-color;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    Text {
+                                        text: plugin.name;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: root.theme-text;
+                                        overflow: elide;
+                                    }
+                                    if plugin.description != "": Text {
+                                        text: plugin.description;
+                                        font-size: 11px;
+                                        color: root.theme-text-muted;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                if pidx == root.workspace-default-plugin-index: Rectangle {
+                                    height: 20px;
+                                    border-radius: 4px;
+                                    background: root.theme-accent-bg;
+                                    border-width: 1px;
+                                    border-color: root.theme-accent;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        cross-axis-alignment: center;
+                                        Text {
+                                            text: "Default";
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            color: root.theme-accent;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: root.theme-border;
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 8px;
+                    padding-bottom: 10px;
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "↑/↓ to navigate · Enter to create";
+                        font-size: 11px;
+                        color: root.theme-text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    SolidButton {
+                        label: "Get More Plugins";
+                        height: 28px;
+                        bg: root.theme-card;
+                        fg: root.theme-text;
+                        clicked => {
+                            root.new-request-picker-open = false;
+                            root.show-plugin-catalog();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // SAVE REQUEST AS MODAL (Ctrl+Alt+S / Cmd+Opt+S)
+    // ══════════════════════════════════════════════════════════════════
+    if root.save-as-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.save-as-open = false; }
+        }
+
+        Rectangle {
+            width: 420px;
+            height: 162px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: root.theme-surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: root.theme-border;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "Save Request As";
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: root.theme-text;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 6px;
+                        background: sa-x.has-hover ? root.theme-card : transparent;
+                        sa-x := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.save-as-open = false; }
+                        }
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/close.svg");
+                            colorize: root.theme-text-muted;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: save-as-in.has-focus ? root.theme-accent : root.theme-border;
+                    background: root.theme-surface-alt;
+                    clip: true;
+
+                    if root.save-as-name == "": Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text: "New request name";
+                        font-size: 12px;
+                        color: root.theme-text-muted;
+                        opacity: 0.65;
+                        vertical-alignment: center;
+                    }
+                    save-as-in := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text <=> root.save-as-name;
+                        font-size: 12px;
+                        color: root.theme-text;
+                        selection-background-color: root.theme-accent;
+                        selection-foreground-color: root.on-accent;
+                        single-line: true;
+                        vertical-alignment: center;
+                        init => {
+                            self.focus();
+                            self.select-all();
+                        }
+                        accepted => {
+                            root.save-current-request-as(root.save-as-name);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    SolidButton {
+                        label: "Cancel";
+                        height: 30px;
+                        bg: root.theme-card;
+                        fg: root.theme-text;
+                        clicked => { root.save-as-open = false; }
+                    }
+                    SolidButton {
+                        label: "Save As";
+                        height: 30px;
+                        bg: root.theme-accent;
+                        fg: root.on-accent;
+                        clicked => {
+                            root.save-current-request-as(root.save-as-name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // KEYBOARD SHORTCUTS POP-UP MODAL
+    // ══════════════════════════════════════════════════════════════════
+    if root.shortcuts-open: ShortcutsModal {
+        width: 100%;
+        height: 100%;
+        theme-surface: root.theme-surface;
+        theme-surface-alt: root.theme-surface-alt;
+        theme-card: root.theme-card;
+        theme-border: root.theme-border;
+        theme-text: root.theme-text;
+        theme-text-muted: root.theme-text-muted;
+        theme-accent: root.theme-accent;
+        close-requested => { root.shortcuts-open = false; }
     }
 
     // ══════════════════════════════════════════════════════════════════
@@ -1809,7 +2749,7 @@ export component AppWindow inherits Window {
     }
 
     // ══════════════════════════════════════════════════════════════════
-    // NEW WORKSPACE POP-UP MODAL (Single vs Multi)
+    // NEW WORKSPACE POP-UP MODAL
     // ══════════════════════════════════════════════════════════════════
     if root.new-workspace-open: Rectangle {
         width: 100%;
@@ -1822,12 +2762,14 @@ export component AppWindow inherits Window {
         }
 
         Rectangle {
-            width: 440px;
-            height: root.new-workspace-mode == "Single" ? 290px : 225px;
+            width: 420px;
+            height: 162px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: root.theme-surface;
             border-radius: 12px;
+            border-width: 1px;
+            border-color: root.theme-border;
 
             TouchArea { }
 
@@ -1868,98 +2810,9 @@ export component AppWindow inherits Window {
                 LineEdit {
                     text <=> root.new-workspace-name;
                     placeholder-text: "Workspace name (e.g. Payments API)";
-                }
-
-                VerticalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "COLLECTION MODE";
-                        font-size: 11px;
-                        font-weight: 600;
-                        color: root.theme-text-muted;
-                        letter-spacing: 0.8px;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            height: 32px;
-                            border-radius: 6px;
-                            background: root.new-workspace-mode == "Multi" ? root.theme-accent : root.theme-card;
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.new-workspace-mode = "Multi"; }
-                            }
-                            Text {
-                                width: 100%;
-                                height: 100%;
-                                text: "Multi (All Plugins)";
-                                font-size: 12px;
-                                font-weight: 600;
-                                color: root.new-workspace-mode == "Multi" ? root.on-accent : root.theme-text;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            height: 32px;
-                            border-radius: 6px;
-                            background: root.new-workspace-mode == "Single" ? root.theme-accent : root.theme-card;
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.new-workspace-mode = "Single"; }
-                            }
-                            Text {
-                                width: 100%;
-                                height: 100%;
-                                text: "Single Plugin";
-                                font-size: 12px;
-                                font-weight: 600;
-                                color: root.new-workspace-mode == "Single" ? root.on-accent : root.theme-text;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
-
-                if root.new-workspace-mode == "Single": VerticalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "SELECT PLUGIN";
-                        font-size: 11px;
-                        font-weight: 600;
-                        color: root.theme-text-muted;
-                        letter-spacing: 0.8px;
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-                        for plugin[pidx] in root.plugins: Rectangle {
-                            height: 28px;
-                            border-radius: 6px;
-                            background: pidx == root.new-workspace-plugin-index ? plugin.accent-color : root.theme-card;
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.new-workspace-plugin-index = pidx; }
-                            }
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 12px;
-                                cross-axis-alignment: center;
-                                Text {
-                                    text: plugin.category;
-                                    font-size: 12px;
-                                    font-weight: 600;
-                                    color: pidx == root.new-workspace-plugin-index ? #ffffff : plugin.accent-color;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
+                    accepted => {
+                        root.create-workspace(root.new-workspace-name);
+                        root.new-workspace-open = false;
                     }
                 }
 
@@ -1979,11 +2832,7 @@ export component AppWindow inherits Window {
                         bg: root.theme-accent;
                         fg: root.on-accent;
                         clicked => {
-                            root.create-workspace(
-                                root.new-workspace-name,
-                                root.new-workspace-mode,
-                                root.new-workspace-plugin-index,
-                            );
+                            root.create-workspace(root.new-workspace-name);
                             root.new-workspace-open = false;
                         }
                     }
@@ -2305,7 +3154,302 @@ export component AppWindow inherits Window {
     }
 
     // ══════════════════════════════════════════════════════════════════
-    // "+ NEW" DROPDOWN MENU OVERLAY
+    // WORKSPACE REQUEST RIGHT-CLICK CONTEXT MENU
+    // ══════════════════════════════════════════════════════════════════
+    if root.req-ctx-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        TouchArea {
+            clicked => { root.req-ctx-open = false; }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.req-ctx-open = false;
+                }
+            }
+        }
+
+        Rectangle {
+            x: root.req-ctx-x;
+            y: root.req-ctx-y;
+            width: 152px;
+            height: ctx-menu-layout.preferred-height;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: root.theme-border;
+            background: root.theme-surface;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #00000055;
+
+            TouchArea { }
+
+            ctx-menu-layout := VerticalLayout {
+                padding: 5px;
+                spacing: 2px;
+
+                Rectangle {
+                    height: 30px;
+                    border-radius: 5px;
+                    background: ctx-rename-ta.has-hover ? root.theme-card : transparent;
+
+                    ctx-rename-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.req-ctx-open = false;
+                            root.editing-request-node-id = root.req-ctx-node-id;
+                            root.editing-request-name = root.req-ctx-request-title;
+                            root.editing-request-workspace-id = root.req-ctx-workspace-id;
+                            root.editing-request-collection-index = root.req-ctx-collection-index;
+                            root.editing-request-request-index = root.req-ctx-request-index;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "Rename";
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: root.theme-text;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 30px;
+                    border-radius: 5px;
+                    background: ctx-dup-ta.has-hover ? root.theme-card : transparent;
+
+                    ctx-dup-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.req-ctx-open = false;
+                            root.duplicate-workspace-request(
+                                root.req-ctx-workspace-id,
+                                root.req-ctx-collection-index,
+                                root.req-ctx-request-index,
+                            );
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "Duplicate";
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: root.theme-text;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: root.theme-border;
+                }
+
+                Rectangle {
+                    height: 30px;
+                    border-radius: 5px;
+                    background: ctx-del-ta.has-hover ? #ef4444 : transparent;
+
+                    ctx-del-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.req-ctx-open = false;
+                            root.request-delete-collection-request(
+                                root.req-ctx-workspace-id,
+                                root.req-ctx-collection-index,
+                                root.req-ctx-request-index,
+                            );
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "Delete";
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: ctx-del-ta.has-hover ? #ffffff : #ef4444;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // ACTIVE ENVIRONMENT DROPDOWN MENU OVERLAY
+    // ══════════════════════════════════════════════════════════════════
+    if root.env-menu-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        TouchArea {
+            clicked => { root.env-menu-open = false; }
+        }
+
+        Rectangle {
+            x: clamp(env-button.absolute-position.x + env-button.width - self.width, 8px, max(8px, parent.width - self.width - 8px));
+            y: 42px;
+            width: 224px;
+            height: min(env-menu-layout.preferred-height, parent.height - self.y - 8px);
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: root.theme-border;
+            background: root.theme-surface;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #00000055;
+
+            TouchArea { }
+
+            ScrollView {
+                width: 100%;
+                height: 100%;
+                content-height: env-menu-layout.preferred-height;
+                env-menu-layout := VerticalLayout {
+                    padding: 5px;
+                    spacing: 2px;
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 5px;
+                        background: no-env-menu-ta.has-hover ? root.theme-card : transparent;
+
+                        no-env-menu-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.env-menu-open = false;
+                                root.switch-active-workspace-environment("");
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 4px;
+                                cross-axis-self-alignment: center;
+                                background: root.active-env-name == "" ? root.theme-accent : transparent;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "No Environment";
+                                font-size: 12px;
+                                font-weight: root.active-env-name == "" ? 600 : 400;
+                                color: root.active-env-name == "" ? root.theme-text : root.theme-text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    for env in root.active-workspace-environments: Rectangle {
+                        height: 30px;
+                        border-radius: 5px;
+                        background: env-item-ta.has-hover ? root.theme-card : transparent;
+
+                        env-item-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.env-menu-open = false;
+                                root.switch-active-workspace-environment(env.id);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 4px;
+                                cross-axis-self-alignment: center;
+                                background: env.active ? #22c55e : transparent;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: env.name;
+                                font-size: 12px;
+                                font-weight: env.active ? 600 : 500;
+                                color: root.theme-text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: env.var-count;
+                                font-size: 10px;
+                                color: root.theme-text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: root.theme-border;
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 5px;
+                        background: manage-env-ta.has-hover ? root.theme-card : transparent;
+
+                        manage-env-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.env-menu-open = false;
+                                root.open-workspace-environments("");
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/code.svg");
+                                colorize: root.theme-text-muted;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Manage Environments…";
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: root.theme-text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // PLUGINS DROPDOWN MENU OVERLAY
     // ══════════════════════════════════════════════════════════════════
     if root.new-menu-open: Rectangle {
         width: 100%;
@@ -2317,9 +3461,10 @@ export component AppWindow inherits Window {
         }
 
         Rectangle {
-            x: parent.width - self.width - 143px;
+            x: clamp(new-button.absolute-position.x + new-button.width - self.width, 8px, max(8px, parent.width - self.width - 8px));
             y: 42px;
-            width: 224px;
+            width: 264px;
+            height: new-menu-layout.preferred-height;
             border-radius: 8px;
             border-width: 1px;
             border-color: root.theme-border;
@@ -2330,15 +3475,14 @@ export component AppWindow inherits Window {
 
             TouchArea { }
 
-            VerticalLayout {
+            new-menu-layout := VerticalLayout {
                 padding: 5px;
                 spacing: 2px;
 
                 for plugin[pidx] in root.plugins: Rectangle {
-                    visible: root.workspace-single-plugin-index < 0 || pidx == root.workspace-single-plugin-index;
-                    height: self.visible ? 32px : 0px;
+                    height: 32px;
                     border-radius: 5px;
-                    background: item-ta.has-hover ? root.theme-card : transparent;
+                    background: item-ta.has-hover || def-ta.has-hover ? root.theme-card : transparent;
 
                     item-ta := TouchArea {
                         mouse-cursor: pointer;
@@ -2350,7 +3494,7 @@ export component AppWindow inherits Window {
 
                     HorizontalLayout {
                         padding-left: 8px;
-                        padding-right: 10px;
+                        padding-right: 8px;
                         spacing: 8px;
                         cross-axis-alignment: center;
 
@@ -2381,6 +3525,39 @@ export component AppWindow inherits Window {
                             color: root.theme-text;
                             vertical-alignment: center;
                             overflow: elide;
+                        }
+
+                        Rectangle {
+                            height: 20px;
+                            border-radius: 4px;
+                            background: pidx == root.workspace-default-plugin-index
+                                ? root.theme-accent-bg
+                                : (def-ta.has-hover ? root.theme-surface : transparent);
+                            border-width: 1px;
+                            border-color: pidx == root.workspace-default-plugin-index
+                                ? root.theme-accent
+                                : (def-ta.has-hover ? root.theme-border : transparent);
+
+                            def-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                enabled: pidx != root.workspace-default-plugin-index;
+                                clicked => { root.set-workspace-default-plugin(pidx); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: pidx == root.workspace-default-plugin-index ? "Default" : "Set default";
+                                    font-size: 10px;
+                                    font-weight: pidx == root.workspace-default-plugin-index ? 700 : 500;
+                                    color: pidx == root.workspace-default-plugin-index
+                                        ? root.theme-accent
+                                        : (def-ta.has-hover ? root.theme-text : root.theme-text-muted);
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
                     }
                 }
@@ -2457,5 +3634,6 @@ export component AppWindow inherits Window {
         border-width: 1px;
         border-color: root.theme-border;
         background: transparent;
+    }
     }
 }

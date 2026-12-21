@@ -18,7 +18,8 @@ pub use profiler::{
 pub use registry::{PluginDescriptor, PluginRegistry};
 pub use session::{SessionInfo, SessionManager};
 pub use workspace::{
-    Collection, CollectionExport, CollectionKind, SavedRequest, WORKSPACE_SCHEMA_VERSION,
-    Workspace, WorkspaceEnvironment, WorkspaceHistoryEntry, WorkspaceManager, WorkspaceMetadata,
-    WorkspaceSummary,
+    Collection, CollectionExport, SavedRequest, WORKSPACE_SCHEMA_VERSION, Workspace,
+    WorkspaceEnvironment, WorkspaceHistoryEntry, WorkspaceManager, WorkspaceMetadata,
+    WorkspaceSummary, detect_variable_status, interpolate_json_value, interpolate_request,
+    interpolate_str,
 };

@@ -1,6 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
@@ -54,14 +54,18 @@ fn check() -> Result<Option<Update>> {
 }
 
 fn unpack_executable(package: impl Read, target: &Path, binary_name: &str) -> Result<()> {
-    let mut archive = tar::Archive::new(GzDecoder::new(package).take(ARCHIVE_LIMIT + 1024 * 1024));
+    let mut archive = tar::Archive::new(GzDecoder::new(package).take(ARCHIVE_LIMIT * 2));
     for entry in archive.entries()? {
         let mut entry = entry?;
         let original = entry.path()?;
         let path = original.strip_prefix(".").unwrap_or(&original);
         let kind = entry.header().entry_type();
+        let safe_bundled = path.starts_with("plugins")
+            && path.components().all(|c| matches!(c, Component::Normal(_)))
+            && (kind.is_dir() || (kind.is_file() && entry.size() <= ARCHIVE_LIMIT));
         if (path.as_os_str().is_empty() && kind.is_dir())
             || (path == Path::new("LICENSE") && kind.is_file())
+            || safe_bundled
         {
             continue;
         }
@@ -225,6 +229,17 @@ mod tests {
         header.set_mode(0o755);
         archive
             .append_data(&mut header, "./sipa-app.exe", &bytes[..])
+            .unwrap();
+        let mut plugin_header = tar::Header::new_gnu();
+        let plugin_toml = b"id = \"sipa.http\"";
+        plugin_header.set_size(plugin_toml.len() as u64);
+        plugin_header.set_mode(0o644);
+        archive
+            .append_data(
+                &mut plugin_header,
+                "./plugins/sipa.http/0.1.0/plugin.toml",
+                &plugin_toml[..],
+            )
             .unwrap();
         let package = archive.into_inner().unwrap().finish().unwrap();
         let stage = tempfile::tempdir().unwrap();

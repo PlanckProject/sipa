@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use sipa_kernel::{
-    CollectionKind, PluginDescriptor, PluginManager, PluginRegistry, SavedRequest, SessionManager,
-    Workspace, WorkspaceHistoryEntry, WorkspaceManager,
+    PluginDescriptor, PluginManager, PluginRegistry, SavedRequest, SessionManager, Workspace,
+    WorkspaceEnvironment, WorkspaceHistoryEntry, WorkspaceManager, detect_variable_status,
+    interpolate_json_value, interpolate_request, interpolate_str,
 };
 use sipa_plugin_sdk::{
     OperationKind, Payload, PluginCategory, PluginRequest, StreamCommand, StreamEvent,
@@ -17,7 +18,10 @@ use crate::logging::LogController;
 use crate::preferences::UserPreferences;
 use crate::response_view::ResponseDetails;
 use crate::theme::{GlobalTheme, ThemePalette, parse_hex_color};
-use crate::{AppWindow, UiHistoryItem, UiPluginItem, UiRequestTab, UiWorkspaceEntry};
+use crate::{
+    AppWindow, UiEnvironmentItem, UiEnvironmentVariable, UiHistoryItem, UiPluginItem, UiRequestTab,
+    UiWorkspaceEntry,
+};
 
 #[derive(Debug, Clone)]
 struct RequestTab {
@@ -35,6 +39,7 @@ struct RequestTab {
     response_details: ResponseDetails,
     stream_connected: bool,
     active_session: Option<Uuid>,
+    stream_variables: Option<Arc<BTreeMap<String, String>>>,
     saved_ref: Option<(Uuid, Uuid, Uuid)>, // (workspace_id, collection_id, request_id)
 }
 
@@ -56,6 +61,7 @@ impl RequestTab {
             response_body: "Click Send / Connect to run this request.".into(),
             stream_connected: false,
             active_session: None,
+            stream_variables: None,
             saved_ref: None,
         }
     }
@@ -102,6 +108,9 @@ struct AppState {
     expanded_workspaces: BTreeSet<Uuid>,
     expanded_collections: BTreeSet<Uuid>,
     pending_delete_request: Option<(Uuid, Uuid, Uuid, String)>,
+    env_modal_workspace_id: Option<Uuid>,
+    env_modal_selected_env_id: Option<Uuid>,
+    env_modal_vars: Vec<(String, String)>,
     tabs: Vec<RequestTab>,
     active_tab: usize,
     history: Vec<HistoryRecord>,
@@ -150,35 +159,21 @@ impl AppState {
             .is_some_and(|(tabs, _)| tabs.iter().any(|t| t.saved_ref == target && t.dirty))
     }
 
-    fn single_plugin_for_workspace(&self) -> Option<(usize, String)> {
-        let mut expected: Option<&str> = None;
-        for col in &self.workspace_snapshot.collections {
-            match &col.kind {
-                CollectionKind::Multi => return None,
-                CollectionKind::Single(id) => {
-                    if let Some(prev) = expected
-                        && prev != id
-                    {
-                        return None;
-                    }
-                    expected = Some(id.as_str());
-                }
-            }
-        }
-        let plugin_id = expected?;
+    fn default_plugin_index_for_workspace(&self) -> Option<(usize, String)> {
         let idx = self
-            .descriptors
-            .iter()
-            .position(|d| d.manifest.id == plugin_id)?;
+            .workspace_snapshot
+            .default_type
+            .as_deref()
+            .and_then(|pid| self.descriptors.iter().position(|d| d.manifest.id == pid))
+            .or_else(|| self.descriptors.iter().position(|d| d.manifest.id == "sipa.http"))
+            .or_else(|| (!self.descriptors.is_empty()).then_some(0))?;
         let label = category_label(&self.descriptors[idx].manifest.category);
         Some((idx, label))
     }
 
     fn default_plugin_for_workspace(&self) -> Option<PluginDescriptor> {
-        if let Some((idx, _)) = self.single_plugin_for_workspace() {
-            return self.descriptors.get(idx).cloned();
-        }
-        self.descriptors.first().cloned()
+        let (idx, _) = self.default_plugin_index_for_workspace()?;
+        self.descriptors.get(idx).cloned()
     }
 
     fn switch_to_workspace(&mut self, next_ws: Workspace, save_previous: bool) {
@@ -230,10 +225,10 @@ fn initial_tab_for_workspace(
         })
         .or_else(|| {
             let preferred = ws
-                .collections
-                .first()
-                .and_then(|col| col.default_plugin_id())
+                .default_type
+                .as_deref()
                 .and_then(|pid| descriptors.iter().find(|d| d.manifest.id == pid))
+                .or_else(|| descriptors.iter().find(|d| d.manifest.id == "sipa.http"))
                 .or_else(|| descriptors.first());
             preferred.map(|d| RequestTab::from_plugin(d, format!("New {}", d.manifest.name)))
         })
@@ -388,7 +383,7 @@ pub fn ensure_default_workspace(workspaces: &WorkspaceManager) -> Workspace {
         .expect("failed to create default workspace");
 
     workspaces
-        .create_collection(ws.id, "Starter Collection", CollectionKind::Multi, None)
+        .create_collection(ws.id, "Starter Collection", None)
         .expect("failed to create starter collection");
 
     workspaces
@@ -457,6 +452,9 @@ pub fn bind_ui(
         expanded_workspaces,
         expanded_collections,
         pending_delete_request: None,
+        env_modal_workspace_id: None,
+        env_modal_selected_env_id: None,
+        env_modal_vars: Vec::new(),
         tabs: initial_tab.into_iter().collect(),
         active_tab: 0,
         history: initial_history,
@@ -627,6 +625,35 @@ pub fn bind_ui(
         });
     }
 
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_set_workspace_default_plugin(move |plugin_idx| {
+            let mut st = state.lock().unwrap();
+            let Some(desc) = st.descriptors.get(plugin_idx as usize).cloned() else {
+                return;
+            };
+            let ws_id = st.active_workspace_id;
+            if let Ok(updated) =
+                workspaces.set_default_type(ws_id, Some(desc.manifest.id.clone()))
+            {
+                st.workspace_snapshot = updated;
+                if let Some(ui) = ui_weak.upgrade() {
+                    sync_workspace_to_ui(&ui, &workspaces, &st);
+                    ui.set_status_bar_left(
+                        format!("Default request type set to {}", desc.manifest.name).into(),
+                    );
+                }
+                tracing::info!(
+                    workspace_id = %ws_id,
+                    default_type = %desc.manifest.id,
+                    "Updated workspace default type"
+                );
+            }
+        });
+    }
+
     // ── Workspace Tree & CRUD Callbacks (Select, Expand/Collapse, Create, Import, Delete) ──
     {
         let state = Arc::clone(&state);
@@ -785,7 +812,7 @@ pub fn bind_ui(
         let state = Arc::clone(&state);
         let workspaces = Arc::clone(&workspaces);
         let ui_weak = ui.as_weak();
-        ui.on_create_workspace(move |raw_name, mode, plugin_idx| {
+        ui.on_create_workspace(move |raw_name| {
             let trimmed = raw_name.trim();
             let ws_name = if trimmed.is_empty() {
                 format!("Workspace {}", workspaces.list_workspaces().len() + 1)
@@ -793,32 +820,20 @@ pub fn bind_ui(
                 trimmed.to_string()
             };
 
-            let (col_kind, single_plugin_desc) = {
+            let initial_default_type = {
                 let st = state.lock().unwrap();
-                if mode.as_str() == "Single" {
-                    let desc = st
-                        .descriptors
-                        .get(plugin_idx as usize)
-                        .or_else(|| st.descriptors.first())
-                        .cloned();
-                    match desc {
-                        Some(d) => (CollectionKind::Single(d.manifest.id.clone()), Some(d)),
-                        None => (CollectionKind::Multi, None),
-                    }
-                } else {
-                    (CollectionKind::Multi, None)
-                }
+                st.descriptors
+                    .iter()
+                    .find(|d| d.manifest.id == "sipa.http")
+                    .or_else(|| st.descriptors.first())
+                    .map(|d| d.manifest.id.clone())
             };
 
             if let Ok(created) = workspaces.create_workspace(&ws_name, None) {
-                let col_name = match &col_kind {
-                    CollectionKind::Multi => "Default Collection".to_string(),
-                    CollectionKind::Single(_) => single_plugin_desc
-                        .as_ref()
-                        .map(|d| format!("{} Requests", d.manifest.name))
-                        .unwrap_or_else(|| "Requests".into()),
-                };
-                let _ = workspaces.create_collection(created.id, col_name, col_kind, None);
+                if initial_default_type.is_some() {
+                    let _ = workspaces.set_default_type(created.id, initial_default_type);
+                }
+                let _ = workspaces.create_collection(created.id, "Default Collection", None);
                 if let Ok(full_ws) = workspaces.get_workspace(created.id) {
                     let ws_id = full_ws.id;
                     let mut st = state.lock().unwrap();
@@ -842,7 +857,7 @@ pub fn bind_ui(
                             format!("Created workspace '{}'", st.workspace_snapshot.name).into(),
                         );
                     }
-                    tracing::info!(workspace = %ws_name, mode = %mode, "Created workspace");
+                    tracing::info!(workspace = %ws_name, "Created workspace");
                 }
             }
         });
@@ -947,6 +962,109 @@ pub fn bind_ui(
         });
     }
 
+    // Rename Saved Request in Workspace Explorer
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_rename_workspace_request(move |raw_ws_id, col_idx, req_idx, raw_name| {
+            let new_name = raw_name.trim();
+            if new_name.is_empty() {
+                return;
+            }
+            let Ok(ws_id) = Uuid::parse_str(raw_ws_id.as_str()) else {
+                return;
+            };
+            let Ok(ws) = workspaces.get_workspace(ws_id) else {
+                return;
+            };
+            let Some(col) = ws.collections.get(col_idx as usize) else {
+                return;
+            };
+            let Some(saved) = col.requests.get(req_idx as usize) else {
+                return;
+            };
+            let (col_id, req_id) = (col.id, saved.id);
+
+            if workspaces
+                .rename_request(ws_id, col_id, req_id, new_name)
+                .is_ok()
+            {
+                let mut st = state.lock().unwrap();
+                if st.active_workspace_id == ws_id
+                    && let Ok(refreshed) = workspaces.get_workspace(ws_id)
+                {
+                    st.workspace_snapshot = refreshed;
+                }
+                let target = Some((ws_id, col_id, req_id));
+                for tab in &mut st.tabs {
+                    if tab.saved_ref == target {
+                        tab.title = new_name.to_string();
+                    }
+                }
+                if let Some((saved_tabs, _)) = st.workspace_tabs.get_mut(&ws_id) {
+                    for tab in saved_tabs {
+                        if tab.saved_ref == target {
+                            tab.title = new_name.to_string();
+                        }
+                    }
+                }
+                if let Some(ui) = ui_weak.upgrade() {
+                    sync_workspace_to_ui(&ui, &workspaces, &st);
+                    sync_tabs_to_ui(&ui, &st);
+                    sync_active_tab_to_ui(&ui, &st);
+                    ui.set_status_bar_left(format!("Renamed request to '{new_name}'").into());
+                }
+                tracing::info!(workspace_id = %ws_id, request_id = %req_id, name = %new_name, "Renamed request");
+            }
+        });
+    }
+
+    // Duplicate Saved Request in Workspace Explorer
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_duplicate_workspace_request(move |raw_ws_id, col_idx, req_idx| {
+            let Ok(ws_id) = Uuid::parse_str(raw_ws_id.as_str()) else {
+                return;
+            };
+            let Ok(ws) = workspaces.get_workspace(ws_id) else {
+                return;
+            };
+            let Some(col) = ws.collections.get(col_idx as usize) else {
+                return;
+            };
+            let Some(saved) = col.requests.get(req_idx as usize) else {
+                return;
+            };
+            let (col_id, req_id, base_name) = (col.id, saved.id, saved.name.clone());
+            let mut copy_name = format!("{base_name} (Copy)");
+            let mut suffix = 2usize;
+            while col.requests.iter().any(|r| r.name == copy_name) {
+                copy_name = format!("{base_name} (Copy {suffix})");
+                suffix += 1;
+            }
+
+            if workspaces
+                .duplicate_request(ws_id, col_id, req_id, &copy_name)
+                .is_ok()
+            {
+                let mut st = state.lock().unwrap();
+                if st.active_workspace_id == ws_id
+                    && let Ok(refreshed) = workspaces.get_workspace(ws_id)
+                {
+                    st.workspace_snapshot = refreshed;
+                }
+                if let Some(ui) = ui_weak.upgrade() {
+                    sync_workspace_to_ui(&ui, &workspaces, &st);
+                    ui.set_status_bar_left(format!("Duplicated request as '{copy_name}'").into());
+                }
+                tracing::info!(workspace_id = %ws_id, request_id = %req_id, copy_name = %copy_name, "Duplicated request");
+            }
+        });
+    }
+
     // Delete Saved Request from Collection (prompts confirmation only if request has unsaved edits)
     {
         let state = Arc::clone(&state);
@@ -1017,6 +1135,9 @@ pub fn bind_ui(
             );
         });
     }
+
+    // ── Workspace Environments Callbacks ───────────────────────────────
+    bind_environment_callbacks(ui, Arc::clone(&workspaces), Arc::clone(&state));
 
     // Export Collection as versioned JSON file
     {
@@ -1124,6 +1245,130 @@ pub fn bind_ui(
                         ui.set_status_bar_left(format!("Save failed: {err}").into());
                     }
                 }
+            }
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_save_current_request_as(move |raw_name| {
+            let new_name = raw_name.trim();
+            if new_name.is_empty() {
+                return;
+            }
+            let mut st = state.lock().unwrap();
+            let Some(tab) = st.current_tab().cloned() else {
+                return;
+            };
+            let destination = tab.saved_ref.map(|(ws, col, _)| (ws, col)).or_else(|| {
+                st.workspace_snapshot
+                    .collections
+                    .first()
+                    .map(|col| (st.active_workspace_id, col.id))
+            });
+            let Some((ws_id, col_id)) = destination else {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_status_bar_left("Create a collection before saving a request".into());
+                }
+                return;
+            };
+            let Some(desc) = st.descriptor_for(&tab.plugin_id).cloned() else {
+                return;
+            };
+            let Some((_, plugin_req)) = tab.build_request(&desc) else {
+                return;
+            };
+            let new_saved = SavedRequest::new(new_name, tab.plugin_id.clone(), plugin_req);
+            match workspaces.add_request(ws_id, col_id, new_saved) {
+                Ok(saved) => {
+                    if let Some(cur) = st.current_tab_mut() {
+                        cur.title = saved.name.clone();
+                        cur.saved_ref = Some((ws_id, col_id, saved.id));
+                        cur.dirty = false;
+                    }
+                    if st.active_workspace_id == ws_id
+                        && let Ok(refreshed_ws) = workspaces.get_workspace(ws_id)
+                    {
+                        st.workspace_snapshot = refreshed_ws;
+                    }
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_save_as_open(false);
+                        sync_workspace_to_ui(&ui, &workspaces, &st);
+                        sync_tabs_to_ui(&ui, &st);
+                        sync_active_tab_to_ui(&ui, &st);
+                        ui.set_status_bar_left(format!("Saved request as '{new_name}'").into());
+                    }
+                    tracing::info!(workspace_id = %ws_id, name = %new_name, "Saved request as new");
+                }
+                Err(err) => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_status_bar_left(format!("Save As failed: {err}").into());
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_duplicate_current_request(move || {
+            let mut st = state.lock().unwrap();
+            let Some(tab) = st.current_tab().cloned() else {
+                return;
+            };
+            let Some(desc) = st.descriptor_for(&tab.plugin_id).cloned() else {
+                return;
+            };
+            let base_name = tab.title.clone();
+            if let Some((saved_ws, saved_col, _saved_id)) = tab.saved_ref
+                && let Some((_, plugin_req)) = tab.build_request(&desc)
+                && let Ok(col) = workspaces.get_collection(saved_ws, saved_col)
+            {
+                let mut copy_name = format!("{base_name} (Copy)");
+                let mut suffix = 2usize;
+                while col.requests.iter().any(|r| r.name == copy_name) {
+                    copy_name = format!("{base_name} (Copy {suffix})");
+                    suffix += 1;
+                }
+                let copy = SavedRequest::new(&copy_name, tab.plugin_id.clone(), plugin_req);
+                if let Ok(saved) = workspaces.add_request(saved_ws, saved_col, copy) {
+                    if st.active_workspace_id == saved_ws
+                        && let Ok(refreshed) = workspaces.get_workspace(saved_ws)
+                    {
+                        st.workspace_snapshot = refreshed;
+                    }
+                    let mut dup_tab = RequestTab::from_saved(&desc, saved_ws, saved_col, &saved);
+                    dup_tab.editor_draft = tab.editor_draft.clone();
+                    st.tabs.push(dup_tab);
+                    st.active_tab = st.tabs.len() - 1;
+                    if let Some(ui) = ui_weak.upgrade() {
+                        sync_workspace_to_ui(&ui, &workspaces, &st);
+                        sync_tabs_to_ui(&ui, &st);
+                        sync_active_tab_to_ui(&ui, &st);
+                        ui.set_status_bar_left(
+                            format!("Duplicated request as '{copy_name}'").into(),
+                        );
+                    }
+                    tracing::info!(workspace_id = %saved_ws, copy_name = %copy_name, "Duplicated current request");
+                    return;
+                }
+            }
+
+            let copy_name = format!("{base_name} (Copy)");
+            let mut dup_tab = RequestTab::from_plugin(&desc, &copy_name);
+            dup_tab.request = tab.request;
+            dup_tab.editor_draft = tab.editor_draft;
+            dup_tab.dirty = true;
+            st.tabs.push(dup_tab);
+            st.active_tab = st.tabs.len() - 1;
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_tabs_to_ui(&ui, &st);
+                sync_active_tab_to_ui(&ui, &st);
+                ui.set_status_bar_left(format!("Duplicated tab as '{copy_name}'").into());
             }
         });
     }
@@ -1255,17 +1500,29 @@ pub fn bind_ui(
         let ui_weak = ui.as_weak();
 
         ui.on_execute_current(move || {
-            let (exec_ws_id, tab_id, tab_title, plugin_id, badge, kind, request) = {
+            let (
+                exec_ws_id, tab_id, tab_title, plugin_id, badge, kind, raw_req, request, stream_variables,
+            ) = {
                 let mut st = state.lock().unwrap();
                 let exec_ws_id = st.active_workspace_id;
-                let Some(tab) = st.current_tab().cloned() else {
+                let Some(tab) = st.current_tab().filter(|tab| !tab.is_loading).cloned() else {
                     return;
                 };
                 let Some(desc) = st.descriptor_for(&tab.plugin_id).cloned() else {
                     return;
                 };
-                let Some((kind, req)) = tab.build_request(&desc) else {
+                let Some((kind, raw_req)) = tab.build_request(&desc) else {
                     return;
+                };
+                let vars = st.workspace_snapshot.active_variables();
+                let req = match vars {
+                    Some(vars) => interpolate_request(&raw_req, vars),
+                    None => raw_req.clone(),
+                };
+                let stream_variables = if kind == OperationKind::Stream {
+                    vars.cloned().map(Arc::new)
+                } else {
+                    None
                 };
                 let badge = category_label(&desc.manifest.category);
                 if let Some(cur) = st.current_tab_mut() {
@@ -1286,7 +1543,9 @@ pub fn bind_ui(
                     tab.plugin_id,
                     badge,
                     kind,
+                    raw_req,
                     req,
+                    stream_variables,
                 )
             };
 
@@ -1299,7 +1558,6 @@ pub fn bind_ui(
             runtime.spawn(async move {
                 match kind {
                     OperationKind::RequestResponse => {
-                        let req_clone = request.clone();
                         let result = registry.execute(&plugin_id, request).await;
                         let (details, pretty) = result
                             .as_ref()
@@ -1330,7 +1588,7 @@ pub fn bind_ui(
                                     ok,
                                     elapsed_ms,
                                     size_bytes,
-                                    req_clone.clone(),
+                                    raw_req.clone(),
                                 )
                                 .with_response_body(body.clone()),
                             );
@@ -1345,7 +1603,7 @@ pub fn bind_ui(
                                         status: status.clone(),
                                         ok,
                                         meta: meta.clone(),
-                                        request: req_clone,
+                                        request: raw_req,
                                         response_body: body.clone(),
                                         session_id: None,
                                         response_details: details.clone(),
@@ -1377,7 +1635,10 @@ pub fn bind_ui(
                         let prev = {
                             let mut st = state.lock().unwrap();
                             st.tab_index_by_id(tab_id)
-                                .and_then(|i| st.tabs[i].active_session.take())
+                                .and_then(|i| {
+                                    st.tabs[i].stream_variables = None;
+                                    st.tabs[i].active_session.take()
+                                })
                         };
                         if let Some(prev) = prev {
                             let _ = sessions
@@ -1385,7 +1646,6 @@ pub fn bind_ui(
                                 .await;
                         }
 
-                        let req_clone = request.clone();
                         let op_id = request.operation_id.clone();
                         match registry.open_stream(&plugin_id, request).await {
                             Ok(stream) => {
@@ -1410,7 +1670,7 @@ pub fn bind_ui(
                                             true,
                                             0,
                                             0,
-                                            req_clone.clone(),
+                                            raw_req.clone(),
                                         )
                                         .with_response_body(msg.clone()),
                                     );
@@ -1424,7 +1684,7 @@ pub fn bind_ui(
                                                 status: "Connected".into(),
                                                 ok: true,
                                                 meta: format!("stream {session_id}"),
-                                                request: req_clone,
+                                                request: raw_req,
                                                 response_body: msg.clone(),
                                                 session_id: Some(session_id),
                                                 response_details: ResponseDetails::default(),
@@ -1436,6 +1696,7 @@ pub fn bind_ui(
                                         tab.is_loading = false;
                                         tab.stream_connected = true;
                                         tab.active_session = Some(session_id);
+                                        tab.stream_variables = stream_variables;
                                         tab.response_status = "Connected".into();
                                         tab.response_ok = true;
                                         tab.response_meta = format!("session {session_id}");
@@ -1468,6 +1729,7 @@ pub fn bind_ui(
                                             if is_closed {
                                                 tab.stream_connected = false;
                                                 tab.active_session = None;
+                                                tab.stream_variables = None;
                                                 tab.response_status = "Closed".into();
                                             }
                                             let AppState { history, tabs, .. } = &mut *st;
@@ -1529,7 +1791,7 @@ pub fn bind_ui(
             if msg_text.is_empty() {
                 return;
             }
-            let (tab_id, session_id) = {
+            let (tab_id, session_id, variables) = {
                 let st = state.lock().unwrap();
                 let Some(tab) = st.current_tab() else {
                     return;
@@ -1537,12 +1799,19 @@ pub fn bind_ui(
                 let Some(sid) = tab.active_session else {
                     return;
                 };
-                (tab.id, sid)
+                (tab.id, sid, tab.stream_variables.clone())
             };
 
-            let payload = match serde_json::from_str::<serde_json::Value>(&msg_text) {
-                Ok(v) => Payload::Json(v),
-                Err(_) => Payload::Text(msg_text.clone()),
+            let draft = match serde_json::from_str::<serde_json::Value>(&msg_text) {
+                Ok(value) => Payload::Json(value),
+                Err(_) => Payload::Text(msg_text),
+            };
+            let payload = match (&draft, variables.as_deref()) {
+                (Payload::Json(value), Some(vars)) => {
+                    Payload::Json(interpolate_json_value(value, vars))
+                }
+                (Payload::Text(text), Some(vars)) => Payload::Text(interpolate_str(text, vars)),
+                _ => draft.clone(),
             };
 
             let state = Arc::clone(&state);
@@ -1561,15 +1830,13 @@ pub fn bind_ui(
 
                 let _ = slint::invoke_from_event_loop(move || {
                     let mut st = state.lock().unwrap();
-                    if let Some(tidx) = st.tab_index_by_id(tab_id) {
+                    if let Some(tidx) = st.tab_index_by_id(tab_id)
+                        && st.tabs[tidx].active_session == Some(session_id)
+                    {
                         match res {
                             Ok(()) => {
                                 let tab = &mut st.tabs[tidx];
-                                let payload = match serde_json::from_str::<serde_json::Value>(&msg_text) {
-                                    Ok(value) => Payload::Json(value),
-                                    Err(_) => Payload::Text(msg_text.clone()),
-                                };
-                                let line = tab.response_details.stream_sent(&payload);
+                                let line = tab.response_details.stream_sent(&draft);
                                 tab.response_body.push_str(&line);
                                 tab.response_body.push('\n');
                             }
@@ -1603,6 +1870,7 @@ pub fn bind_ui(
                 let Some(sid) = tab.active_session.take() else {
                     return;
                 };
+                tab.stream_variables = None;
                 tab.stream_connected = false;
                 tab.response_status = "Disconnected".into();
                 (tab.id, sid)
@@ -2156,17 +2424,19 @@ fn sync_workspace_list_to_ui(ui: &AppWindow, workspaces: &WorkspaceManager, acti
 
 fn sync_workspace_to_ui(ui: &AppWindow, workspaces: &WorkspaceManager, state: &AppState) {
     ui.set_workspace_name(state.workspace_snapshot.name.clone().into());
-    match state.single_plugin_for_workspace() {
+    match state.default_plugin_index_for_workspace() {
         Some((idx, label)) => {
-            ui.set_workspace_single_plugin_index(idx as i32);
-            ui.set_workspace_single_plugin_label(label.into());
+            ui.set_workspace_default_plugin_index(idx as i32);
+            ui.set_workspace_default_plugin_label(label.into());
         }
         None => {
-            ui.set_workspace_single_plugin_index(-1);
-            ui.set_workspace_single_plugin_label("".into());
+            ui.set_workspace_default_plugin_index(-1);
+            ui.set_workspace_default_plugin_label("".into());
         }
     }
     let default_col_color = state.global_theme.palette().text_muted;
+    let active_env_color = slint::Color::from_rgb_u8(0x22, 0xc5, 0x5e);
+    sync_active_env_to_ui(ui, state);
     let mut entries = Vec::new();
     let mut all_ws: Vec<Workspace> = workspaces
         .list_workspaces()
@@ -2179,31 +2449,9 @@ fn sync_workspace_to_ui(ui: &AppWindow, workspaces: &WorkspaceManager, state: &A
         let ws_id_str = ws.id.to_string();
         let ws_expanded = state.expanded_workspaces.contains(&ws.id);
         let ws_active = ws.id == state.active_workspace_id;
-        let (ws_badge, ws_badge_color) = {
-            let mut single_id: Option<&str> = None;
-            let mut is_single = !ws.collections.is_empty();
-            for col in &ws.collections {
-                match &col.kind {
-                    CollectionKind::Multi => {
-                        is_single = false;
-                        break;
-                    }
-                    CollectionKind::Single(pid) => {
-                        if let Some(prev) = single_id
-                            && prev != pid
-                        {
-                            is_single = false;
-                            break;
-                        }
-                        single_id = Some(pid.as_str());
-                    }
-                }
-            }
-            if is_single && let Some(pid) = single_id {
-                (state.badge_for(pid), state.accent_color_for(pid))
-            } else {
-                ("MULTI".to_string(), default_col_color)
-            }
+        let (ws_badge, ws_badge_color) = match ws.active_environment() {
+            Some(env) => (env.name.clone(), active_env_color),
+            None => (String::new(), default_col_color),
         };
 
         entries.push(UiWorkspaceEntry {
@@ -2246,20 +2494,13 @@ fn sync_workspace_to_ui(ui: &AppWindow, workspaces: &WorkspaceManager, state: &A
 
         for (c_idx, col) in ws.collections.iter().enumerate() {
             let col_expanded = state.expanded_collections.contains(&col.id);
-            let (col_badge, col_color) = match &col.kind {
-                CollectionKind::Multi => ("MULTI".to_string(), default_col_color),
-                CollectionKind::Single(plugin_id) => (
-                    state.badge_for(plugin_id),
-                    state.accent_color_for(plugin_id),
-                ),
-            };
             entries.push(UiWorkspaceEntry {
                 kind: 1,
                 node_id: col.id.to_string().into(),
                 workspace_id: ws_id_str.clone().into(),
                 title: col.name.clone().into(),
-                badge: col_badge.into(),
-                badge_color: col_color,
+                badge: "".into(),
+                badge_color: default_col_color,
                 expanded: col_expanded,
                 active: ws_active,
                 collection_index: c_idx as i32,
@@ -2333,6 +2574,10 @@ fn sync_shells_to_ui(ui: &AppWindow, state: &AppState) {
 }
 
 fn sync_active_tab_to_ui(ui: &AppWindow, state: &AppState) {
+    let stream_variables = state.current_tab().and_then(|tab| tab.stream_variables.clone());
+    ui.on_detect_stream_variable(move |_, _, text| {
+        detect_variable_status(text.as_str(), stream_variables.as_deref())
+    });
     let Some(tab) = state.current_tab() else {
         ui.set_external_editor_tab_id(SharedString::default());
         ui.set_external_editor(Default::default());
@@ -2396,6 +2641,570 @@ fn sync_active_tab_to_ui(ui: &AppWindow, state: &AppState) {
     ui.invoke_sync_external_editor();
 }
 
+fn env_items_for_workspace(ws: &Workspace) -> Vec<UiEnvironmentItem> {
+    ws.environments
+        .iter()
+        .map(|env| UiEnvironmentItem {
+            id: env.id.to_string().into(),
+            name: env.name.clone().into(),
+            var_count: env.variables.len() as i32,
+            active: ws.active_environment_id == Some(env.id),
+        })
+        .collect()
+}
+
+fn sync_active_env_to_ui(ui: &AppWindow, state: &AppState) {
+    let variables = state.workspace_snapshot.active_variables().cloned();
+    ui.on_detect_env_variable(move |_rev, text| {
+        detect_variable_status(text.as_str(), variables.as_ref())
+    });
+    let active_name = state
+        .workspace_snapshot
+        .active_environment()
+        .map(|e| e.name.clone())
+        .unwrap_or_default();
+    ui.set_active_env_name(active_name.into());
+    let items = env_items_for_workspace(&state.workspace_snapshot);
+    ui.set_active_workspace_environments(ModelRc::new(VecModel::from(items)));
+    ui.set_env_revision(ui.get_env_revision().wrapping_add(1));
+    ui.invoke_sync_external_editor();
+}
+
+fn vars_from_env(env: &WorkspaceEnvironment) -> Vec<(String, String)> {
+    env.variables
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn sync_env_modal_vars_model(ui: &AppWindow, vars: &[(String, String)]) {
+    let rows: Vec<UiEnvironmentVariable> = vars
+        .iter()
+        .map(|(k, v)| UiEnvironmentVariable {
+            key: k.clone().into(),
+            value: v.clone().into(),
+        })
+        .collect();
+    ui.set_env_modal_variables(ModelRc::new(VecModel::from(rows)));
+}
+
+fn sync_env_modal_to_ui(
+    ui: &AppWindow,
+    workspaces: &WorkspaceManager,
+    state: &mut AppState,
+    sync_name: bool,
+    sync_vars_model: bool,
+) {
+    let Some(ws_id) = state.env_modal_workspace_id else {
+        return;
+    };
+    let Ok(ws) = workspaces.get_workspace(ws_id) else {
+        return;
+    };
+
+    if state
+        .env_modal_selected_env_id
+        .is_none_or(|id| !ws.environments.iter().any(|e| e.id == id))
+    {
+        state.env_modal_selected_env_id = ws
+            .active_environment_id
+            .filter(|id| ws.environments.iter().any(|e| e.id == *id))
+            .or_else(|| ws.environments.first().map(|e| e.id));
+    }
+
+    ui.set_env_modal_workspace_name(ws.name.clone().into());
+    ui.set_env_modal_environments(ModelRc::new(VecModel::from(env_items_for_workspace(&ws))));
+
+    if let Some(env_id) = state.env_modal_selected_env_id
+        && let Some(env) = ws.environments.iter().find(|e| e.id == env_id)
+    {
+        let is_active = ws.active_environment_id == Some(env.id);
+        ui.set_env_modal_selected_id(env.id.to_string().into());
+        if sync_name {
+            ui.set_env_modal_selected_name(env.name.clone().into());
+        }
+        ui.set_env_modal_selected_active(is_active);
+        if sync_vars_model {
+            sync_env_modal_vars_model(ui, &state.env_modal_vars);
+        }
+        let status = if is_active {
+            format!("{} variable(s) · Active", env.variables.len())
+        } else {
+            format!("{} variable(s)", env.variables.len())
+        };
+        ui.set_env_modal_status(status.into());
+    } else {
+        ui.set_env_modal_selected_id("".into());
+        if sync_name {
+            ui.set_env_modal_selected_name("".into());
+        }
+        ui.set_env_modal_selected_active(false);
+        if sync_vars_model {
+            state.env_modal_vars.clear();
+            sync_env_modal_vars_model(ui, &[]);
+        }
+        ui.set_env_modal_status("No environments in this workspace".into());
+    }
+}
+
+fn persist_env_modal_vars(
+    workspaces: &WorkspaceManager,
+    state: &mut AppState,
+) -> Result<(), String> {
+    let ws_id = state.env_modal_workspace_id.ok_or("No workspace selected")?;
+    let env_id = state
+        .env_modal_selected_env_id
+        .ok_or("No environment selected")?;
+    let ws = workspaces.get_workspace(ws_id).map_err(|err| err.to_string())?;
+    let existing = ws
+        .environments
+        .iter()
+        .find(|e| e.id == env_id)
+        .ok_or("Environment no longer exists")?;
+    let mut map = BTreeMap::new();
+    for (k, v) in &state.env_modal_vars {
+        let key = k.trim();
+        if !key.is_empty() && map.insert(key.to_owned(), v.clone()).is_some() {
+            return Err(format!("Variable name '{key}' is already in use"));
+        }
+    }
+    if map == existing.variables {
+        return Ok(());
+    }
+    workspaces
+        .update_environment(ws_id, env_id, &existing.name, map)
+        .map_err(|err| err.to_string())?;
+    if state.active_workspace_id == ws_id {
+        state.workspace_snapshot = workspaces.get_workspace(ws_id).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+fn apply_env_modal_vars(
+    ui: &AppWindow,
+    workspaces: &WorkspaceManager,
+    state: &mut AppState,
+    sync_rows: bool,
+) {
+    if sync_rows {
+        sync_env_modal_vars_model(ui, &state.env_modal_vars);
+    }
+    match persist_env_modal_vars(workspaces, state) {
+        Ok(()) => {
+            sync_env_modal_to_ui(ui, workspaces, state, false, false);
+            sync_active_env_to_ui(ui, state);
+        }
+        Err(err) => ui.set_env_modal_status(format!("Variables were not saved. {err}").into()),
+    }
+}
+
+fn resolve_app_shortcut(
+    text: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+    is_macos: bool,
+) -> i32 {
+    let is_modifier_only = text.chars().all(|c| ('\u{e000}'..='\u{f8ff}').contains(&c));
+    if text.is_empty() || is_modifier_only {
+        return 0;
+    }
+
+    if ctrl && alt && !meta && !shift {
+        if text.eq_ignore_ascii_case("e") || (is_macos && (text == "´" || text == "\u{0301}")) {
+            return 6;
+        }
+        if text.eq_ignore_ascii_case("n") || (is_macos && (text == "˜" || text == "\u{02dc}")) {
+            return 8;
+        }
+        if text.eq_ignore_ascii_case("s") || (is_macos && text == "ß") {
+            return 12;
+        }
+    }
+    if ctrl && !alt && !meta {
+        if text == "`" || text == "~" {
+            return 5;
+        }
+        if text == "?" || text == "/" {
+            return 13;
+        }
+        if !shift {
+            if text.eq_ignore_ascii_case("s") {
+                return 1;
+            }
+            if text.eq_ignore_ascii_case("n") {
+                return 2;
+            }
+            if text.eq_ignore_ascii_case("b") {
+                return 3;
+            }
+            if text == "," {
+                return 4;
+            }
+            if text.eq_ignore_ascii_case("d") {
+                return 7;
+            }
+            if text.eq_ignore_ascii_case("w") {
+                return 9;
+            }
+            if text.eq_ignore_ascii_case("l") {
+                return 10;
+            }
+            if text == "\n" || text == "\r" {
+                return 11;
+            }
+        }
+    }
+    if is_macos && !ctrl && !alt && meta && (text == "`" || text == "~") {
+        return 5;
+    }
+
+    0
+}
+
+fn bind_environment_callbacks(
+    ui: &AppWindow,
+    workspaces: Arc<WorkspaceManager>,
+    state: Arc<Mutex<AppState>>,
+) {
+    ui.on_resolve_shortcut(move |text, ctrl, alt, shift, meta| {
+        resolve_app_shortcut(
+            text.as_str(),
+            ctrl,
+            alt,
+            shift,
+            meta,
+            cfg!(target_os = "macos"),
+        )
+    });
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_open_workspace_environments(move |raw_ws_id| {
+            let mut st = state.lock().unwrap();
+            let ws_id = if raw_ws_id.trim().is_empty() {
+                st.active_workspace_id
+            } else if let Ok(id) = Uuid::parse_str(raw_ws_id.as_str()) {
+                id
+            } else {
+                return;
+            };
+            let Ok(ws) = workspaces.get_workspace(ws_id) else {
+                return;
+            };
+            let selected = ws
+                .active_environment_id
+                .filter(|id| ws.environments.iter().any(|e| e.id == *id))
+                .or_else(|| ws.environments.first().map(|e| e.id));
+            st.env_modal_workspace_id = Some(ws_id);
+            st.env_modal_selected_env_id = selected;
+            st.env_modal_vars = selected
+                .and_then(|id| ws.environments.iter().find(|e| e.id == id))
+                .map(vars_from_env)
+                .unwrap_or_default();
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_env_modal_to_ui(&ui, &workspaces, &mut st, true, true);
+                ui.set_env_modal_open(true);
+            }
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_switch_active_workspace_environment(move |raw_env_id| {
+            let env_id = if raw_env_id.trim().is_empty() {
+                None
+            } else if let Ok(id) = Uuid::parse_str(raw_env_id.as_str()) {
+                Some(id)
+            } else {
+                return;
+            };
+            let mut st = state.lock().unwrap();
+            let ws_id = st.active_workspace_id;
+            let updated = match workspaces.set_active_environment(ws_id, env_id) {
+                Ok(updated) => updated,
+                Err(err) => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_status_bar_left(format!("Environment change failed. {err}").into());
+                    }
+                    return;
+                }
+            };
+            let msg = match updated.active_environment() {
+                Some(env) => format!("Active environment: {}", env.name),
+                None => "No active environment".into(),
+            };
+            st.workspace_snapshot = updated;
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_workspace_to_ui(&ui, &workspaces, &st);
+                ui.set_status_bar_left(msg.into());
+            }
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_env_create(move |raw_name| {
+            let mut st = state.lock().unwrap();
+            let Some(ws_id) = st.env_modal_workspace_id else {
+                return;
+            };
+            let Ok(ws) = workspaces.get_workspace(ws_id) else {
+                return;
+            };
+            let trimmed = raw_name.trim();
+            let name = if trimmed.is_empty() {
+                format!("Environment {}", ws.environments.len() + 1)
+            } else {
+                trimmed.to_owned()
+            };
+            let created = match workspaces.add_environment(ws_id, WorkspaceEnvironment::new(&name)) {
+                Ok(created) => created,
+                Err(err) => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_env_modal_status(format!("Create failed. {err}").into());
+                    }
+                    return;
+                }
+            };
+            if st.active_workspace_id == ws_id
+                && let Ok(refreshed) = workspaces.get_workspace(ws_id)
+            {
+                st.workspace_snapshot = refreshed;
+            }
+            st.env_modal_selected_env_id = Some(created.id);
+            st.env_modal_vars = vec![(String::new(), String::new())];
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_env_modal_to_ui(&ui, &workspaces, &mut st, true, true);
+                sync_workspace_to_ui(&ui, &workspaces, &st);
+                ui.set_status_bar_left(format!("Created environment '{name}'").into());
+            }
+            tracing::info!(workspace_id = %ws_id, environment = %name, "Created environment");
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_env_select(move |raw_env_id| {
+            let Ok(env_id) = Uuid::parse_str(raw_env_id.as_str()) else {
+                return;
+            };
+            let mut st = state.lock().unwrap();
+            let Some(ws_id) = st.env_modal_workspace_id else {
+                return;
+            };
+            let Ok(ws) = workspaces.get_workspace(ws_id) else {
+                return;
+            };
+            let Some(env) = ws.environments.iter().find(|e| e.id == env_id) else {
+                return;
+            };
+            st.env_modal_selected_env_id = Some(env_id);
+            st.env_modal_vars = vars_from_env(env);
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_env_modal_to_ui(&ui, &workspaces, &mut st, true, true);
+            }
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_env_set_active(move |raw_env_id| {
+            let env_id = if raw_env_id.trim().is_empty() {
+                None
+            } else if let Ok(id) = Uuid::parse_str(raw_env_id.as_str()) {
+                Some(id)
+            } else {
+                return;
+            };
+            let mut st = state.lock().unwrap();
+            let Some(ws_id) = st.env_modal_workspace_id else {
+                return;
+            };
+            let updated = match workspaces.set_active_environment(ws_id, env_id) {
+                Ok(updated) => updated,
+                Err(err) => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_env_modal_status(format!("Environment change failed. {err}").into());
+                    }
+                    return;
+                }
+            };
+            if st.active_workspace_id == ws_id {
+                st.workspace_snapshot = updated;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_env_modal_to_ui(&ui, &workspaces, &mut st, false, false);
+                sync_workspace_to_ui(&ui, &workspaces, &st);
+            }
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_env_rename(move |raw_env_id, raw_name| {
+            let trimmed = raw_name.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let Ok(env_id) = Uuid::parse_str(raw_env_id.as_str()) else {
+                return;
+            };
+            let mut st = state.lock().unwrap();
+            let ws_id = if st.env_modal_workspace_id.is_some()
+                && ui_weak
+                    .upgrade()
+                    .is_some_and(|ui| ui.get_env_modal_open())
+            {
+                st.env_modal_workspace_id.unwrap()
+            } else {
+                st.active_workspace_id
+            };
+            if let Ok(ws) = workspaces.get_workspace(ws_id)
+                && let Some(existing) = ws.environments.iter().find(|e| e.id == env_id)
+            {
+                match workspaces.update_environment(ws_id, env_id, trimmed, existing.variables.clone()) {
+                    Ok(_) => {
+                        if st.active_workspace_id == ws_id
+                            && let Ok(refreshed) = workspaces.get_workspace(ws_id)
+                        {
+                            st.workspace_snapshot = refreshed;
+                        }
+                        if let Some(ui) = ui_weak.upgrade() {
+                            if ui.get_env_modal_open() {
+                                sync_env_modal_to_ui(&ui, &workspaces, &mut st, false, false);
+                            }
+                            sync_workspace_to_ui(&ui, &workspaces, &st);
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            ui.set_env_modal_status(format!("Rename failed. {err}").into());
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_env_delete(move |raw_env_id| {
+            let Ok(env_id) = Uuid::parse_str(raw_env_id.as_str()) else {
+                return;
+            };
+            let mut st = state.lock().unwrap();
+            let Some(ws_id) = st.env_modal_workspace_id else {
+                return;
+            };
+            let updated = match workspaces.delete_environment(ws_id, env_id) {
+                Ok(updated) => updated,
+                Err(err) => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_env_modal_status(format!("Delete failed. {err}").into());
+                    }
+                    return;
+                }
+            };
+            if st.active_workspace_id == ws_id {
+                st.workspace_snapshot = updated.clone();
+            }
+            if st.env_modal_selected_env_id == Some(env_id) {
+                let next = updated
+                    .active_environment_id
+                    .or_else(|| updated.environments.first().map(|e| e.id));
+                st.env_modal_selected_env_id = next;
+                st.env_modal_vars = next
+                    .and_then(|id| updated.environments.iter().find(|e| e.id == id))
+                    .map(vars_from_env)
+                    .unwrap_or_default();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_env_modal_to_ui(&ui, &workspaces, &mut st, true, true);
+                sync_workspace_to_ui(&ui, &workspaces, &st);
+                ui.set_status_bar_left("Deleted environment".into());
+            }
+            tracing::info!(workspace_id = %ws_id, environment_id = %env_id, "Deleted environment");
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let ui_weak = ui.as_weak();
+        ui.on_env_add_variable(move || {
+            let mut st = state.lock().unwrap();
+            if st.env_modal_selected_env_id.is_none() {
+                return;
+            }
+            st.env_modal_vars.push((String::new(), String::new()));
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_env_modal_vars_model(&ui, &st.env_modal_vars);
+            }
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_env_edit_variable_key(move |idx, val| {
+            let mut st = state.lock().unwrap();
+            if let Some(slot) = st.env_modal_vars.get_mut(idx as usize) {
+                slot.0 = val.to_string();
+                if let Some(ui) = ui_weak.upgrade() {
+                    apply_env_modal_vars(&ui, &workspaces, &mut st, false);
+                }
+            }
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_env_edit_variable_value(move |idx, val| {
+            let mut st = state.lock().unwrap();
+            if let Some(slot) = st.env_modal_vars.get_mut(idx as usize) {
+                slot.1 = val.to_string();
+                if let Some(ui) = ui_weak.upgrade() {
+                    apply_env_modal_vars(&ui, &workspaces, &mut st, false);
+                }
+            }
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        let workspaces = Arc::clone(&workspaces);
+        let ui_weak = ui.as_weak();
+        ui.on_env_remove_variable(move |idx| {
+            let mut st = state.lock().unwrap();
+            let idx = idx as usize;
+            if idx < st.env_modal_vars.len() {
+                st.env_modal_vars.remove(idx);
+                if let Some(ui) = ui_weak.upgrade() {
+                    apply_env_modal_vars(&ui, &workspaces, &mut st, true);
+                }
+            }
+        });
+    }
+}
+
 fn category_label(category: &PluginCategory) -> String {
     match category {
         PluginCategory::Http => "HTTP".into(),
@@ -2429,5 +3238,31 @@ mod response_tests {
             details.raw_fields,
             "trace-id: a\r\ntrace-id: b\r\npath: /service/Call\r\n"
         );
+    }
+
+    #[test]
+    fn shortcut_resolver_handles_cross_platform_modifiers_and_edge_cases() {
+        assert_eq!(resolve_app_shortcut("s", true, false, false, false, false), 1);
+        assert_eq!(resolve_app_shortcut("S", true, false, false, false, false), 1);
+        assert_eq!(resolve_app_shortcut("s", true, false, true, false, false), 0);
+        assert_eq!(resolve_app_shortcut("n", true, false, false, false, false), 2);
+        assert_eq!(resolve_app_shortcut("b", true, false, false, false, false), 3);
+        assert_eq!(resolve_app_shortcut(",", true, false, false, false, false), 4);
+        assert_eq!(resolve_app_shortcut("`", true, false, false, false, false), 5);
+        assert_eq!(resolve_app_shortcut("~", true, false, true, false, false), 5);
+        assert_eq!(resolve_app_shortcut("`", false, false, false, true, true), 5);
+        assert_eq!(resolve_app_shortcut("e", true, true, false, false, false), 6);
+        assert_eq!(resolve_app_shortcut("´", true, true, false, false, true), 6);
+        assert_eq!(resolve_app_shortcut("d", true, false, false, false, false), 7);
+        assert_eq!(resolve_app_shortcut("n", true, true, false, false, false), 8);
+        assert_eq!(resolve_app_shortcut("˜", true, true, false, false, true), 8);
+        assert_eq!(resolve_app_shortcut("w", true, false, false, false, false), 9);
+        assert_eq!(resolve_app_shortcut("l", true, false, false, false, false), 10);
+        assert_eq!(resolve_app_shortcut("\n", true, false, false, false, false), 11);
+        assert_eq!(resolve_app_shortcut("s", true, true, false, false, false), 12);
+        assert_eq!(resolve_app_shortcut("ß", true, true, false, false, true), 12);
+        assert_eq!(resolve_app_shortcut("?", true, false, true, false, false), 13);
+        assert_eq!(resolve_app_shortcut("/", true, false, false, false, false), 13);
+        assert_eq!(resolve_app_shortcut("\u{e000}", true, true, false, false, false), 0);
     }
 }

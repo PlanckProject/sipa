@@ -11,6 +11,8 @@ fn main() {
     println!("cargo:rerun-if-changed=ui/slint-project.json");
     println!("cargo:rerun-if-changed=ui/response.slint");
     println!("cargo:rerun-if-changed=ui/preferences.slint");
+    println!("cargo:rerun-if-changed=ui/environments.slint");
+    println!("cargo:rerun-if-changed=ui/shortcuts.slint");
     println!("cargo:rerun-if-changed=ui/plugins.slint");
     println!("cargo:rerun-if-changed=ui/controls.slint");
     println!("cargo:rerun-if-changed=ui/icons");

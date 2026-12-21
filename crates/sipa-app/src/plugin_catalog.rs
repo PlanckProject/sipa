@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -216,6 +217,126 @@ pub fn install(
     Ok((destination, meta))
 }
 
+pub fn install_bundled_plugins(bundled_dir: &Path, manager: &PluginManager) -> Result<usize> {
+    if !bundled_dir.is_dir() {
+        return Ok(0);
+    }
+    if let (Ok(src), Ok(dst)) = (
+        bundled_dir.canonicalize(),
+        manager.plugins_dir().canonicalize(),
+    ) && src == dst
+    {
+        return Ok(0);
+    }
+
+    let mut newest_bundled: BTreeMap<String, (Version, PathBuf, InstalledPluginMeta)> =
+        BTreeMap::new();
+    for (dir, meta) in PluginManager::new(bundled_dir).discover_installed()? {
+        let Ok(version) = Version::parse(&meta.version) else {
+            continue;
+        };
+        if meta.version != version.to_string() {
+            continue;
+        }
+        let replace = newest_bundled
+            .get(&meta.id)
+            .is_none_or(|(cur, _, _)| version.cmp_precedence(cur).is_gt());
+        if replace {
+            newest_bundled.insert(meta.id.clone(), (version, dir, meta));
+        }
+    }
+    if newest_bundled.is_empty() {
+        return Ok(0);
+    }
+
+    let mut installed_versions: BTreeMap<String, Version> = BTreeMap::new();
+    for (_, meta) in manager.discover_installed()? {
+        let Ok(version) = Version::parse(&meta.version) else {
+            continue;
+        };
+        if meta.version != version.to_string() {
+            continue;
+        }
+        let replace = installed_versions
+            .get(&meta.id)
+            .is_none_or(|cur| version.cmp_precedence(cur).is_gt());
+        if replace {
+            installed_versions.insert(meta.id, version);
+        }
+    }
+
+    let mut installed_count = 0;
+    for (id, (version, src_dir, meta)) in newest_bundled {
+        if installed_versions
+            .get(&id)
+            .is_some_and(|cur| !version.cmp_precedence(cur).is_gt())
+        {
+            continue;
+        }
+        let Some(protocol) = id.strip_prefix("sipa.") else {
+            continue;
+        };
+        if protocol.is_empty()
+            || !protocol
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            continue;
+        }
+        let binary = format!("{REPO_PREFIX}{protocol}{}", std::env::consts::EXE_SUFFIX);
+        if meta.binary != binary
+            || !meta.args.is_empty()
+            || meta.kernel_api_version != KERNEL_API_VERSION
+        {
+            tracing::warn!(plugin_id = %id, version = %meta.version, "Skipping incompatible bundled plugin");
+            continue;
+        }
+        let Some(checksum) = meta.sha256.as_deref() else {
+            tracing::warn!(plugin_id = %id, "Skipping bundled plugin without checksum");
+            continue;
+        };
+        if !src_dir.join("LICENSE").is_file() || !src_dir.join(&binary).is_file() {
+            tracing::warn!(plugin_id = %id, "Skipping incomplete bundled plugin");
+            continue;
+        }
+
+        let plugin_dir = manager.plugins_dir().join(&id);
+        let destination = plugin_dir.join(&meta.version);
+        if destination.exists() {
+            continue;
+        }
+
+        fs::create_dir_all(manager.plugins_dir())?;
+        let stage = tempfile::Builder::new()
+            .prefix(".bundled-")
+            .tempdir_in(manager.plugins_dir())?;
+        let package = stage.path().join("package");
+        fs::create_dir(&package)?;
+        for name in ["plugin.toml", binary.as_str(), "LICENSE"] {
+            fs::copy(src_dir.join(name), package.join(name))?;
+        }
+        let binary_path = package.join(&binary);
+        if let Err(err) = PluginManager::verify_sha256(&binary_path, checksum) {
+            tracing::warn!(plugin_id = %id, %err, "Skipping bundled plugin with checksum mismatch");
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&binary_path, fs::Permissions::from_mode(0o755))?;
+        }
+        File::create(package.join(PluginManager::MANAGED_PACKAGE))?;
+        fs::create_dir_all(&plugin_dir)?;
+        if !fs::symlink_metadata(&plugin_dir)?.is_dir() {
+            continue;
+        }
+        fs::rename(package, &destination)?;
+        tracing::info!(plugin_id = %id, version = %meta.version, "Installed bundled plugin");
+        installed_count += 1;
+    }
+    Ok(installed_count)
+}
+
 fn unpack(file: impl Read, output: &Path, id: &str, version: &str, binary: &str) -> Result<()> {
     let mut archive = tar::Archive::new(GzDecoder::new(file).take(ARCHIVE_LIMIT + 1024 * 1024));
     let root = PathBuf::from(id);
@@ -282,5 +403,33 @@ mod tests {
         let archive = package_entry(&expected, tar::EntryType::Regular);
         unpack(&archive[..], output.path(), "sipa.http", "1.0.0", &binary).unwrap();
         assert!(output.path().join(binary).is_file());
+    }
+
+    #[test]
+    fn installs_bundled_plugins_when_missing_or_newer() {
+        let bundled_root = tempfile::tempdir().unwrap();
+        let target_root = tempfile::tempdir().unwrap();
+        let binary = format!("sipa-plugin-http{}", std::env::consts::EXE_SUFFIX);
+        let src = bundled_root.path().join("sipa.http").join("0.1.0");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join(&binary), "http plugin binary").unwrap();
+        fs::write(src.join("LICENSE"), "Apache-2.0").unwrap();
+        let sha = PluginManager::compute_sha256(&src.join(&binary)).unwrap();
+        let meta = InstalledPluginMeta {
+            id: "sipa.http".into(),
+            version: "0.1.0".into(),
+            binary: binary.clone(),
+            args: Vec::new(),
+            sha256: Some(sha),
+            kernel_api_version: KERNEL_API_VERSION,
+        };
+        fs::write(src.join("plugin.toml"), toml::to_string(&meta).unwrap()).unwrap();
+
+        let manager = PluginManager::new(target_root.path());
+        assert_eq!(install_bundled_plugins(bundled_root.path(), &manager).unwrap(), 1);
+        let installed_dir = target_root.path().join("sipa.http").join("0.1.0");
+        assert!(installed_dir.join(&binary).is_file());
+        assert!(installed_dir.join(PluginManager::MANAGED_PACKAGE).is_file());
+        assert_eq!(install_bundled_plugins(bundled_root.path(), &manager).unwrap(), 0);
     }
 }
